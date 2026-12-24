@@ -988,6 +988,7 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
         secrets_check_failed: false,
     };
     let regexes = get_sensitive_regexes();
+    let decodes_literals = text_files.values().any(|c| decodes_text_literals(c));
 
     let mut sorted_files: Vec<(&String, &String)> = text_files.iter().collect();
     sorted_files.sort_by_key(|(p, _)| p.as_str());
@@ -1046,6 +1047,11 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 // pattern for the same rule must not hide a later match.
                 let mut direct_found = false;
                 for found in re.find_iter(line) {
+                    // Not `direct_found`: the folded view below must still be
+                    // read, so a harmless match can't hide a split literal.
+                    if is_harmless_shape(pat.rule_id, line, found.range(), decodes_literals) {
+                        continue;
+                    }
                     direct_found = true;
                     if pat.rule_id == RULE_SAFETY_BYPASS_FLAG
                         && !is_bypass_flag_use(found.as_str(), &lines, i_line)
@@ -1099,9 +1105,11 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 // occurrence has no reliable offsets, so its flow cannot be
                 // assessed: it fails closed and keeps full severity.
                 if !direct_found
-                    && folded_lines[i_line]
-                        .as_deref()
-                        .is_some_and(|view| re.is_match(view))
+                    && folded_lines[i_line].as_deref().is_some_and(|view| {
+                        re.find_iter(view).any(|m| {
+                            !is_harmless_shape(pat.rule_id, view, m.range(), decodes_literals)
+                        })
+                    })
                 {
                     keep_best(&mut best, (effective_severity.clone(), i_line, 0, true));
                 }
@@ -1157,6 +1165,74 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
         .any(|f| matches!(f.severity, Severity::Critical | Severity::High));
 
     scan
+}
+
+/// Whether a match has a shape that cannot do what its rule describes, whatever surrounds it.
+/// Anything not listed here keeps firing: this names exact harmless forms, never a context.
+///
+/// - `eval()` with nothing in it (PyTorch's `model.eval()`) runs no code, and `def eval(` or
+///   `def exec(` defines a method; neither is a call that executes data.
+/// - a quoted commit SHA or checksum is a pin, not an encoded payload, unless some file in the
+///   package turns text into bytes (then it could be a hex payload, so it keeps firing).
+/// - `rm -rf /var/lib/apt/lists/*`, alone in its command, is the standard Dockerfile cleanup of
+///   the package index.
+fn is_harmless_shape(
+    rule_id: &str,
+    line: &str,
+    found: std::ops::Range<usize>,
+    decodes_literals: bool,
+) -> bool {
+    match rule_id {
+        RULE_EVAL_CODE_INJECTION => {
+            line[found.end..].trim_start().starts_with(')') || is_python_def(line, &found)
+        }
+        RULE_SHELL_EXEC_UNSANDBOXED | RULE_PYTHON_EXEC_VARIABLE => is_python_def(line, &found),
+        RULE_SHELL_BASE64_LITERAL => !decodes_literals && is_hex_digest(&line[found]),
+        RULE_DESTRUCTIVE_FILESYSTEM_OP | RULE_DESTRUCTIVE_RECURSIVE_DELETE_SYSTEM => {
+            static APT_LISTS_RE: OnceLock<Regex> = OnceLock::new();
+            APT_LISTS_RE
+                .get_or_init(|| {
+                    Regex::new(r"^[\s;&|]?rm\s+-rf\s+/var/lib/apt/lists(?:/\*?)?\s*(?:$|;|&&|\|\|)")
+                        .expect("bad apt lists re")
+                })
+                .is_match(&line[found.start..])
+        }
+        _ => false,
+    }
+}
+
+/// True when the matched name is being defined by a Python `def`.
+fn is_python_def(line: &str, found: &std::ops::Range<usize>) -> bool {
+    static DEF_RE: OnceLock<Regex> = OnceLock::new();
+    // The match can run past the parenthesis (VTD-0026 includes the first argument).
+    let name_end = line[found.clone()]
+        .find('(')
+        .map_or(found.end, |i| found.start + i);
+    DEF_RE
+        .get_or_init(|| Regex::new(r"(?:^|\s)def\s+\w+\s*$").expect("bad def re"))
+        .is_match(&line[..name_end])
+}
+
+/// True when the only literal in `matched` is hex of a digest length: a git SHA-1 (40),
+/// SHA-256 (64), SHA-384 (96) or SHA-512 (128).
+fn is_hex_digest(matched: &str) -> bool {
+    let value = matched
+        .split_once(['"', '\''])
+        .map_or("", |(_, rest)| rest.trim_end_matches(['"', '\'']));
+    matches!(value.len(), 40 | 64 | 96 | 128) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when `content` can turn text into bytes. A hex string in a package that does this may
+/// be an encoded payload, so digests stop being exempt.
+fn decodes_text_literals(content: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*\(|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|parseInt\s*\([^)]*,\s*16\s*\)|\\x"#,
+        )
+        .expect("bad decoder re")
+    })
+    .is_match(content)
 }
 
 /// Whether a VTD-0028 match is a use of the flag rather than its definition or a safer variant.
