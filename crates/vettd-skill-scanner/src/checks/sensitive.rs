@@ -879,6 +879,31 @@ fn keep_best(
     }
 }
 
+/// Counts the lines of a file that any pattern of `rule_id` matches.
+///
+/// One finding is reported per rule per file and it cites one line, so a reader
+/// of the finding cannot otherwise tell whether the cited line is the only one.
+/// The count is deliberately wider than what is reported: it ignores `code_only`
+/// and the flow gates, and it reads the folded view too, so a count of 1 means
+/// that nothing else in the file matches the rule in any form it knows.
+fn matching_line_count(rule_id: &str, lines: &[&str], folded_lines: &[Option<String>]) -> usize {
+    let regexes: Vec<&Regex> = SENSITIVE_PATTERNS
+        .iter()
+        .zip(get_sensitive_regexes())
+        .filter(|(pat, _)| pat.rule_id == rule_id)
+        .map(|(_, re)| re)
+        .collect();
+    lines
+        .iter()
+        .zip(folded_lines)
+        .filter(|(line, folded)| {
+            regexes.iter().any(|re| {
+                re.is_match(line) || folded.as_deref().is_some_and(|view| re.is_match(view))
+            })
+        })
+        .count()
+}
+
 /// scans all text files against every pattern in `SENSITIVE_PATTERNS`.
 ///
 /// for `.md` files, patterns with `code_only` set are skipped, and `doc_severity`
@@ -1147,6 +1172,15 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                     scan.findings.push(candidate);
                     best_by_rule.insert(pat.rule_id, idx);
                 }
+            }
+        }
+
+        for (rule_id, idx) in best_by_rule {
+            if scan.findings[idx].intent == Some(Intent::Malicious) {
+                let matched = matching_line_count(rule_id, &lines, &folded_lines);
+                scan.findings[idx]
+                    .detail
+                    .push_str(&format!(" [matching lines in file: {matched}]"));
             }
         }
     }
