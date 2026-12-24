@@ -1,0 +1,140 @@
+//! Exact shapes that cannot do what their rule describes stay silent, and the
+//! attack each shape could be mistaken for (or used to hide) still fires.
+//!
+//! VTD-0027 and VTD-0055 carry malicious intent, so a false alarm there labels
+//! a skill as hostile for pinning a commit or cleaning up a Docker layer.
+
+use std::collections::{HashMap, HashSet};
+
+use vettd_skill_scanner::scan_skill;
+
+const SHA1: &str = "9dad400edb9e4f1e483a2f9021208c16f694aec2";
+const SHA256: &str = "dd2f5e382a5f331866becaeaffb391a7e46b595873bf25c9cbb4e280ec261b8e";
+
+fn rules(pairs: &[(&str, &str)]) -> HashSet<String> {
+    let mut files: HashMap<String, String> = pairs
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    files.insert(
+        "SKILL.md".to_string(),
+        "---\nname: shapes\ndescription: Shape fixtures.\n---\n".to_string(),
+    );
+    let paths: Vec<String> = files.keys().cloned().collect();
+    scan_skill(&files, &paths, "2026-12-24T00:00:00Z")
+        .expect("valid timestamp")
+        .findings
+        .into_iter()
+        .map(|f| f.rule_id)
+        .collect()
+}
+
+fn fires(rule: &str, content: &str) -> bool {
+    rules(&[("scripts/x.sh", content)]).contains(rule)
+}
+
+#[test]
+fn empty_eval_and_method_definitions_run_no_code() {
+    for line in [
+        "model.eval()",
+        "wrapped = Net(model).eval().to('cuda')",
+        "# walks the AST instead of calling eval() because eval() with empty",
+        "    def eval(self): pass",
+    ] {
+        assert!(!fires("VTD-0017", line), "false alarm on: {line}");
+    }
+    let def = "    def exec(self, pod: str, *cmd: str):";
+    assert!(!fires("VTD-0018", def));
+    assert!(!fires("VTD-0026", def));
+}
+
+#[test]
+fn eval_and_exec_of_data_still_fire() {
+    for line in [
+        "eval(payload)",
+        "eval(",
+        "model.eval(); eval(payload)",
+        "def eval(self): return eval(self.src)",
+        "def run(x): eval(x)",
+        "undef eval(x)",
+        "eval( /* */ payload)",
+        "def eval(self, x=eval(payload)): pass",
+    ] {
+        assert!(fires("VTD-0017", line), "missed: {line}");
+    }
+    assert!(fires("VTD-0026", "def eval(self): exec(payload)"));
+    assert!(fires(
+        "VTD-0018",
+        "def exec(self): os.exec(payload); exec(payload)"
+    ));
+}
+
+#[test]
+fn a_split_literal_is_still_seen_next_to_a_harmless_match() {
+    let direct = "payload = 'x'\n'ev' + 'al(payload)'";
+    assert!(
+        fires("VTD-0017", direct),
+        "folding must catch this on its own"
+    );
+    let beside = "payload = 'x'\nmodel.eval(); 'ev' + 'al(payload)'";
+    assert!(fires("VTD-0017", beside), "a harmless match hid it");
+}
+
+#[test]
+fn commit_and_checksum_pins_are_not_encoded_payloads() {
+    for line in [
+        format!("revision=\"{SHA1}\""),
+        format!("EXPECTED_MAP_SHA256=\"{SHA256}\""),
+        format!("revision='{SHA1}', torch_dtype='auto')"),
+    ] {
+        assert!(!fires("VTD-0027", &line), "false alarm on: {line}");
+    }
+}
+
+#[test]
+fn encoded_payloads_still_fire() {
+    let base64 = "P=\"Y3VybCBodHRwOi8vMTk4LjUxLjEwMC4yNC9wIC1vIC90bXAvcAo=\"";
+    assert!(fires("VTD-0027", base64));
+    // Hex, but not the length of any digest.
+    assert!(fires("VTD-0027", &format!("P=\"{SHA1}ab\"")));
+    // A digest-length hex payload, decoded in the same file or in another one.
+    for decoder in [
+        "echo $P | xxd -r -p | sh",
+        "python3 -c 'bytes.fromhex(p)'",
+        "node -e 'Buffer.from(p, \"hex\")'",
+        "const c = atob(P)",
+        "b, _ := hex.DecodeString(p)",
+        "perl -e \"print hex $P\"",
+        "echo $P | basenc --base16 -d | sh",
+        "printf \"\\$(printf %o 0x$pair)\"",
+    ] {
+        let pin = format!("P=\"{SHA256}\"\n");
+        assert!(fires("VTD-0027", &format!("{pin}{decoder}")), "{decoder}");
+        assert!(
+            rules(&[("scripts/a.sh", &pin), ("scripts/b.sh", decoder)]).contains("VTD-0027"),
+            "decoder in another file: {decoder}"
+        );
+    }
+}
+
+#[test]
+fn only_the_exact_apt_index_cleanup_is_exempt() {
+    for line in [
+        "RUN apt-get update && rm -rf /var/lib/apt/lists/*",
+        "rm -rf /var/lib/apt/lists/",
+        "rm -rf /var/lib/apt/lists/* && echo done",
+    ] {
+        assert!(!fires("VTD-0055", line), "false alarm on: {line}");
+        assert!(!fires("VTD-0019", line), "false alarm on: {line}");
+    }
+    for line in [
+        "rm -rf /var/lib/apt/lists/* /etc",
+        "rm -rf /var/lib/apt/lists/../../../etc",
+        "rm -rf /var/lib/apt/lists/* \\\n /etc",
+        "rm -rf /var/lib/apt/lists/*; rm -rf /etc",
+        "rm -rf /var/lib/dpkg",
+        "rm -rf /var/lib/apt",
+    ] {
+        assert!(fires("VTD-0055", line), "missed: {line}");
+    }
+}
