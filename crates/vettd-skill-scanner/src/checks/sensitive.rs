@@ -752,8 +752,10 @@ static SENSITIVE_PATTERN_STRS: &[&str] = &[
     r"~/\.config/systemd/user/[^/\s]+\.service\b",
     // VTD-0051 — shell rc persistence
     r"(?i)(?:>>|tee\s+-a)\s+[^;&\n]*~/\.(?:bashrc|zshrc|profile|bash_profile)\b",
-    // VTD-0057 — DNS covert channel (variable-constructed hostname)
-    r"(?i)(?:dig|nslookup|host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
+    // VTD-0057 — DNS covert channel (variable-constructed hostname). `host` must
+    // be a word of its own: PowerShell's `Write-Host "... $x.Name"` and names
+    // like `$windowsHost` are not the DNS command. `kdig`, `adig` and `ahost` are.
+    r"(?i)(?:(?:^|\W)(?:[ak]?dig|nslookup)|(?:^|[^\w-])a?host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
     // VTD-0058 — DNS TXT record lookup
     r"(?i)(?:dig\s+(?:[^;&\n]*\s+)?TXT\b|dig\s+TXT\b|nslookup\s+-(?:type|querytype)=txt)",
     // VTD-0060 — PowerShell encoded command (-enc not -encoding)
