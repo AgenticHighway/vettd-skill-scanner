@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -58,6 +59,25 @@ impl std::fmt::Display for ScanError {
 
 impl std::error::Error for ScanError {}
 
+/// Drops the byte order mark a file may start with. There it marks the encoding, so it is not
+/// hidden text (VTD-0081); left in place it would also stop start-of-line patterns from matching
+/// the first line. Only one is dropped, and one anywhere else is still reported.
+fn without_leading_boms(files: &HashMap<String, String>) -> Cow<'_, HashMap<String, String>> {
+    const BOM: char = '\u{FEFF}';
+    if !files.values().any(|content| content.starts_with(BOM)) {
+        return Cow::Borrowed(files);
+    }
+    Cow::Owned(
+        files
+            .iter()
+            .map(|(path, content)| {
+                let content = content.strip_prefix(BOM).unwrap_or(content);
+                (path.clone(), content.to_string())
+            })
+            .collect(),
+    )
+}
+
 /// Scan a single skill package and return findings.
 ///
 /// # Arguments
@@ -106,6 +126,7 @@ pub fn scan_skill_with_repo_context(
     if !crate::rfc3339::is_valid_rfc3339(observed_at) {
         return Err(ScanError::InvalidObservedAt(observed_at.to_string()));
     }
+    let text_files = &*without_leading_boms(text_files);
     let mut findings: Vec<Finding> = Vec::new();
     // Analysis values feeding the reclassified quality/characteristics/
     // compatibility signals — computed where the old finding pushes lived so
