@@ -37,6 +37,9 @@ permissions:
 
 env:
     AWS_REGION: us-east-1
+    # On a public repo anyone signed in can download build records, and they
+    # hold the image address with the AWS account number.
+    DOCKER_BUILD_SUMMARY: "false"
     ECR_REPO: vettd-skill-scanner-shim
 
 jobs:
