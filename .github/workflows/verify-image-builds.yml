@@ -3,6 +3,8 @@ name: Verify image builds
 on:
     push:
         branches: [ci/verify-image-builds]
+env:
+    DOCKER_BUILD_SUMMARY: "false"
 permissions:
     contents: read
 jobs:
