@@ -143,11 +143,11 @@ pub(crate) fn classify_use(line: &str) -> DestinationKind {
     }
 }
 
-/// The full line of `content` that holds byte offset `at`.
-fn line_at(content: &str, at: usize) -> &str {
+/// The range of the line of `content` that holds byte offset `at`.
+fn line_at(content: &str, at: usize) -> std::ops::Range<usize> {
     let start = content[..at].rfind('\n').map_or(0, |i| i + 1);
     let end = content[at..].find('\n').map_or(content.len(), |i| at + i);
-    &content[start..end]
+    start..end
 }
 
 /// Merges `dest` into `out`, keyed by `scheme://host`, failing closed: a host
@@ -170,8 +170,14 @@ fn merge_destination(out: &mut Vec<Destination>, dest: Destination) {
 /// [`LICENSE_BOILERPLATE_HOSTS`] count as approved.
 pub(crate) fn audit_destinations(content: &str, license: bool) -> Vec<Destination> {
     let mut destinations = Vec::new();
+    // A line is read once, however many links it holds.
+    let mut line = 0..0;
+    let mut kind = DestinationKind::Association;
     for (at, reference) in extract_refs_at(content) {
-        let kind = classify_use(line_at(content, at));
+        if !line.contains(&at) {
+            line = line_at(content, at);
+            kind = classify_use(&content[line.clone()]);
+        }
         let destination = match reference {
             Some(reference) => Destination {
                 scheme: reference.scheme,
@@ -272,6 +278,9 @@ pub(crate) struct UrlRef {
     /// userinfo, non-ASCII, percent-encoding, empty). Such a reference is
     /// recorded by destination but can never be approved.
     plain: bool,
+    /// False when readers could disagree on where the host ends (see
+    /// [`host_ends`]). Nothing can be said about such an address.
+    whole: bool,
     /// True for a dotless service name (see [`service_name`]).
     service_name: bool,
     /// True when the text names no public server (see [`unnamed`]).
@@ -423,6 +432,23 @@ fn private_address(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_private() || ip.is_link_local())
 }
 
+/// True when the host clearly ends where `rest`, the text after it, starts: at
+/// a path, a query, a space, a closing quote or bracket, or the punctuation of
+/// the sentence. Anything else may still belong to the authority.
+fn host_ends(rest: &str) -> bool {
+    match rest.chars().next() {
+        None | Some('/' | '?' | '#' | '<' | '>' | '"' | '\'' | '`' | ')' | ']' | '|') => true,
+        // A placeholder ended the host, and another one starts the path.
+        Some('{' | '$') => true,
+        Some('”' | '’' | '»' | '）' | '」' | '】') => true,
+        Some('\\') => false,
+        Some(_) => !rest
+            .chars()
+            .take_while(|c| !c.is_whitespace())
+            .any(|c| c.is_alphanumeric() || c == '@'),
+    }
+}
+
 /// Yields every `http(s)://` reference in `content`, or `None` for a
 /// reference whose authority is not a plain host.
 pub(crate) fn extract_refs(content: &str) -> impl Iterator<Item = UrlRef> + '_ {
@@ -499,8 +525,7 @@ fn extract_refs_at(content: &str) -> impl Iterator<Item = (usize, Option<UrlRef>
             },
         };
         let path = safe_path(&rest[end..]);
-        // Readers disagree on where the host ends before a backslash.
-        let plain = plain && !rest[end..].starts_with('\\');
+        let whole = host_ends(&rest[end..]);
         let scheme = if m.as_str().eq_ignore_ascii_case("https://") {
             "https"
         } else {
@@ -513,6 +538,7 @@ fn extract_refs_at(content: &str) -> impl Iterator<Item = (usize, Option<UrlRef>
                 host,
                 path,
                 plain,
+                whole,
                 service_name: service_name(authority),
                 unnamed: unnamed(authority),
                 empty: authority.bytes().all(|b| b == b'.')
@@ -625,6 +651,9 @@ impl Standing {
 /// never widens the check for other files, and non-plain authorities fail
 /// closed everywhere.
 fn standing(r: &UrlRef, license: bool) -> Standing {
+    if !r.whole {
+        return Standing::NotApproved;
+    }
     // These names are served on private networks, by whoever runs them.
     if r.host.ends_with(".internal") || r.host.ends_with(".local") {
         return Standing::Unnamed;
@@ -691,9 +720,11 @@ pub(crate) fn audit_document(
     let mut strongest: Option<LinkWarning> = None;
     for link in read_links(content) {
         let kind = DestinationKind::from_use(link.usage);
-        let mut worst: Option<(Standing, UrlRef)> = None;
+        if license && link.usage == LinkUse::Unclear {
+            continue;
+        }
         // An address inside another one (a redirect target) is a destination
-        // too, so the least trusted of them decides.
+        // too, so the one that deserves the strongest warning decides.
         for r in extract_refs(&link.url) {
             // The record names the use the finding is about, not only what
             // the link's own line shows.
@@ -703,27 +734,17 @@ pub(crate) fn audit_document(
             if let Ok(at) = found {
                 destinations[at].kind = destinations[at].kind.max(kind);
             }
-            let standing = standing(&r, license);
-            if worst.as_ref().is_none_or(|(w, _)| standing > *w) {
-                worst = Some((standing, r));
+            let Some((severity, label)) = judge(link.usage, standing(&r, license)) else {
+                continue;
+            };
+            if strongest.as_ref().is_none_or(|w| severity > w.severity) {
+                strongest = Some(LinkWarning {
+                    severity,
+                    label,
+                    destination: format!("{}://{}", r.scheme, r.host),
+                    line: link.line,
+                });
             }
-        }
-        let Some((standing, r)) = worst else {
-            continue;
-        };
-        if license && link.usage == LinkUse::Unclear {
-            continue;
-        }
-        let Some((severity, label)) = judge(link.usage, standing) else {
-            continue;
-        };
-        if strongest.as_ref().is_none_or(|w| severity > w.severity) {
-            strongest = Some(LinkWarning {
-                severity,
-                label,
-                destination: format!("{}://{}", r.scheme, r.host),
-                line: link.line,
-            });
         }
     }
     (destinations, strongest)
@@ -762,9 +783,46 @@ mod tests {
             "https://expected%2efixture/",
             "https:///path",
             "https://expected.fixture\\x",
+            // Text goes on where the host seems to end.
+            "https://expected.fixture;x@other.fixture/",
+            "https://expected.fixture,other.fixture/",
+            "https://expected.fixture\u{200B}.other.fixture/",
         ] {
             assert!(!approved(url), "{url} must not count as approved");
         }
+    }
+
+    #[test]
+    fn the_punctuation_of_a_sentence_is_no_part_of_the_host() {
+        for text in [
+            "https://expected.fixture, then",
+            "**https://expected.fixture**",
+            "“https://expected.fixture” is",
+            "(https://expected.fixture).",
+        ] {
+            assert!(approved(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_goes_on_is_not_local() {
+        for url in ["https://localhost;x@other.fixture/", "https://db\\x"] {
+            assert!(
+                standing(&link(url), false) == Standing::NotApproved,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn of_two_addresses_in_a_link_the_stronger_warning_counts() {
+        let (_, warning) = audit_document(
+            "Follow https://api.expected.fixture/v1?back=https://<your-server>/x exactly.",
+            false,
+        );
+        let warning = warning.expect("a finding");
+        assert_eq!(warning.severity, Severity::Medium);
+        assert_eq!(warning.destination, "https://api.expected.fixture");
     }
 
     #[test]

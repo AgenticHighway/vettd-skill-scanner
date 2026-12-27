@@ -59,7 +59,7 @@ These never qualify, however common they are:
 Each entry says what it covers:
 
 - `Exact`: every page on that host, and none on its subdomains. Where part of
-  the site is open to others, such as a public Q&A or a marketplace, that part
+  the site is open to others, such as a public Q&A, a marketplace or a wiki, that part
   goes in `OPEN_AREAS` and is not covered.
 - `Api`: calling a product's API. What an API returns is some account's data, so
   following or running it is judged as if the site were not listed.

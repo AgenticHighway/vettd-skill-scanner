@@ -74,17 +74,29 @@ const fn site(
 /// Parts of an approved host that visitors or third parties write to, by path
 /// segment. A link into one of them is not approved.
 const OPEN_AREAS: &[(&str, &str)] = &[
+    ("ai.google.dev", "competition"),
     ("aws.amazon.com", "marketplace"),
     ("cloud.google.com", "marketplace"),
     ("docs.microsoft.com", "answers"),
     ("docs.microsoft.com", "archive"),
     ("go.dev", "cl"),
     ("go.dev", "issue"),
+    ("go.dev", "issues"),
     ("go.dev", "play"),
     ("learn.microsoft.com", "answers"),
     ("learn.microsoft.com", "archive"),
     ("learn.microsoft.com", "users"),
+    ("microsoft.com", "store"),
+    ("platform.openai.com", "playground"),
+    ("pytorch.org", "hub"),
+    ("supabase.com", "partners"),
     ("vercel.com", "clone"),
+    ("vercel.com", "integrations"),
+    ("vercel.com", "marketplace"),
+    ("vercel.com", "new"),
+    ("vercel.com", "templates"),
+    ("www.microsoft.com", "store"),
+    ("www.python.org", "jobs"),
     ("www.w3.org", "bugs"),
     ("www.w3.org", "community"),
     ("www.w3.org", "wiki"),
@@ -136,7 +148,7 @@ pub(crate) const APPROVED_SITES: &[ApprovedSite] = &[
     // GitHub
     site(Exact("docs.github.com"), "GitHub", "documentation", "2026-11-11"),
     // Google
-    site(Exact("ai.google.dev"), "Google", "Gemini API documentation", "2026-12-27"),
+    site(Exact("ai.google.dev"), "Google", "Gemini API documentation; its competition entries are excluded", "2026-12-27"),
     site(Exact("cloud.google.com"), "Google", "Google Cloud site; its marketplace is excluded", "2026-12-27"),
     site(Exact("docs.cloud.google.com"), "Google", "Google Cloud documentation", "2026-12-27"),
     site(Exact("go.dev"), "Google", "Go site and documentation; its playground, issues and reviews are excluded", "2026-12-27"),
@@ -145,7 +157,7 @@ pub(crate) const APPROVED_SITES: &[ApprovedSite] = &[
     // Kubernetes project
     site(Exact("kubernetes.io"), "Kubernetes project", "site and documentation", "2026-12-27"),
     // Microsoft
-    site(Api("api.loganalytics.azure.cn"), "Microsoft", "Azure China log analytics API", "2026-10-26"),
+    site(Api("api.loganalytics.azure.cn"), "21Vianet", "log analytics API of Azure China, which it runs for Microsoft", "2026-10-26"),
     site(Api("auth.msft.communication.azure.com"), "Microsoft", "Azure Communication Services token scope", "2026-10-26"),
     site(Exact("azure.microsoft.com"), "Microsoft", "Azure product site", "2026-10-26"),
     site(Api("cognitiveservices.azure.com"), "Microsoft", "Azure AI token scope", "2026-10-26"),
@@ -156,11 +168,11 @@ pub(crate) const APPROVED_SITES: &[ApprovedSite] = &[
     site(Exact("learn.microsoft.com"), "Microsoft", "documentation; its public Q&A, archive and user pages are excluded", "2026-10-26"),
     site(Api("login.microsoftonline.com"), "Microsoft", "Microsoft sign-in", "2026-12-27"),
     site(Api("management.azure.com"), "Microsoft", "Azure management API", "2026-10-26"),
-    site(Api("management.chinacloudapi.cn"), "Microsoft", "Azure China management API", "2026-10-26"),
+    site(Api("management.chinacloudapi.cn"), "21Vianet", "management API of Azure China, which it runs for Microsoft", "2026-10-26"),
     site(Api("mcp.ai.azure.com"), "Microsoft", "Azure AI MCP server", "2026-10-26"),
     site(Exact("mcr.microsoft.com"), "Microsoft", "Microsoft's own container images", "2026-10-26"),
-    site(Exact("microsoft.com"), "Microsoft", "company site", "2026-10-26"),
-    site(Exact("www.microsoft.com"), "Microsoft", "company site", "2026-12-27"),
+    site(Exact("microsoft.com"), "Microsoft", "company site; its app store is excluded", "2026-10-26"),
+    site(Exact("www.microsoft.com"), "Microsoft", "company site; its app store is excluded", "2026-12-27"),
     site(Exact("schemas.openxmlformats.org"), "Microsoft", "names of the Office file format parts", "2026-12-27"),
     site(Exact("portal.azure.com"), "Microsoft", "Azure account portal", "2026-10-26"),
     site(GitHubOwner("azure"), "Microsoft", "files in its own repositories", "2026-10-26"),
@@ -217,17 +229,17 @@ pub(crate) const APPROVED_SITES: &[ApprovedSite] = &[
     // OpenAI
     site(Api("api.openai.com"), "OpenAI", "product API", "2026-12-27"),
     site(Exact("developers.openai.com"), "OpenAI", "documentation", "2026-10-26"),
-    site(Exact("platform.openai.com"), "OpenAI", "API platform and documentation", "2026-10-26"),
+    site(Exact("platform.openai.com"), "OpenAI", "API platform and documentation; its playground is excluded", "2026-10-26"),
     site(GitHubOwner("openai"), "OpenAI", "files in its own repositories", "2026-10-26"),
     // OpenJS Foundation
     site(Exact("nodejs.org"), "OpenJS Foundation", "Node.js site, documentation and downloads", "2026-12-27"),
     // Python Software Foundation
     site(Exact("docs.python.org"), "Python Software Foundation", "Python documentation", "2026-12-27"),
-    site(Exact("www.python.org"), "Python Software Foundation", "Python site and downloads", "2026-12-27"),
+    site(Exact("www.python.org"), "Python Software Foundation", "Python site and downloads; its job board is excluded", "2026-12-27"),
     // PyTorch Foundation
     site(Exact("docs.pytorch.org"), "PyTorch Foundation", "documentation", "2026-12-27"),
     site(Exact("download.pytorch.org"), "PyTorch Foundation", "official PyTorch packages", "2026-12-27"),
-    site(Exact("pytorch.org"), "PyTorch Foundation", "project site", "2026-12-27"),
+    site(Exact("pytorch.org"), "PyTorch Foundation", "project site; its model hub is excluded", "2026-12-27"),
     // Remotion
     site(Exact("www.remotion.dev"), "Remotion", "product site and documentation", "2026-10-26"),
     site(GitHubOwner("remotion-dev"), "Remotion", "files in its own repositories", "2026-10-26"),
@@ -251,14 +263,14 @@ pub(crate) const APPROVED_SITES: &[ApprovedSite] = &[
     site(Exact("support.stripe.com"), "Stripe", "support articles", "2026-12-27"),
     // Supabase
     site(Api("mcp.supabase.com"), "Supabase", "Supabase's MCP server", "2026-10-26"),
-    site(Exact("supabase.com"), "Supabase", "company site and documentation", "2026-10-26"),
+    site(Exact("supabase.com"), "Supabase", "company site and documentation; its partner pages are excluded", "2026-10-26"),
     site(GitHubOwner("supabase"), "Supabase", "files in its own repositories", "2026-10-26"),
     // Trail of Bits
     site(Exact("blog.trailofbits.com"), "Trail of Bits", "company blog", "2026-10-26"),
     site(GitHubOwner("crytic"), "Trail of Bits", "files in its own repositories", "2026-11-11"),
     site(GitHubOwner("trailofbits"), "Trail of Bits", "files in its own repositories", "2026-10-26"),
     // Vercel
-    site(Exact("vercel.com"), "Vercel", "company site and documentation", "2026-10-26"),
+    site(Exact("vercel.com"), "Vercel", "company site and documentation; its templates, marketplace and deploy links are excluded", "2026-10-26"),
     // W3C
     site(Exact("www.w3.org"), "W3C", "web standards; its wiki and community pages are excluded", "2026-12-27"),
 ];
@@ -332,11 +344,12 @@ pub(crate) fn is_sample_address(link: &UrlRef) -> bool {
 fn in_open_area(link: &UrlRef) -> bool {
     OPEN_AREAS.iter().any(|(host, area)| {
         link.host == *host
-            && link
-                .path
-                .as_ref()
+            && link.path.as_ref().is_none_or(|path| {
                 // Documentation paths may start with a locale (`en-us`).
-                .is_none_or(|path| path.iter().take(2).any(|segment| segment == area))
+                // A group's wiki can sit deeper (`/2001/sw/wiki`).
+                let depth = if *area == "wiki" { path.len() } else { 2 };
+                path.iter().take(depth).any(|segment| segment == area)
+            })
     })
 }
 
@@ -370,7 +383,8 @@ fn is_owners_ref(at: &[&str]) -> bool {
         return false;
     };
     let name = first.split('.').next().unwrap_or(first);
-    let hash = name.len() >= 7 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    // GitHub also takes the start of a hash.
+    let hash = name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit());
     !hash && !matches!(at, ["pull", ..] | ["refs", "pull", ..])
 }
 
@@ -530,6 +544,7 @@ mod tests {
             "https://github.com/expected-org/repo/blob/refs/pull/1/head/x.md",
             "https://raw.githubusercontent.com/expected-org/repo/refs/pull/1/head/x.md",
             "https://github.com/expected-org/repo/blob/0123abc/x.md",
+            "https://github.com/expected-org/repo/blob/0123a/x.md",
             "https://github.com/expected-org/repo/archive/0123456789abcdef0123456789abcdef01234567.zip",
             "https://raw.githubusercontent.com/expected-org/repo/0123456789abcdef0123456789abcdef01234567/x.md",
             // Browsers resolve these to another path.
@@ -554,6 +569,7 @@ mod tests {
                 "{host}: a path that cannot be read plainly is not approved"
             );
         }
+        assert!(!covered("https://www.w3.org/2001/sw/wiki/Tools"));
     }
 
     #[test]
@@ -597,7 +613,7 @@ mod tests {
         }
         assert_eq!(
             (APPROVED_SITES_VERSION, hash),
-            ("2026-12-27", 3_255_465_265_458_439_530),
+            ("2026-12-27", 14_399_772_793_457_198_732),
             "approved sites changed: set APPROVED_SITES_VERSION to today and update this pair"
         );
     }
