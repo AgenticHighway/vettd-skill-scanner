@@ -7,12 +7,12 @@ use regex::Regex;
 use tiktoken_rs::cl100k_base_singleton;
 use yaml_rust2::Yaml;
 
+use crate::approved_sites::APPROVED_SITES_VERSION;
 use crate::consts::{DEFAULT_SOURCE, DESCRIPTION_MAX_LENGTH, EVALS_MIN_TEST_CASES};
 use crate::coverage::CoverageEntry;
 use crate::dependency_coverage::{dependency_coverage_entries, DependencyReport};
 use crate::expected_hosts::{
     destinations_summary, script_destinations_note, ExternalUrlAudit, ExternalUrlOutcome,
-    EXPECTED_HOSTS_POLICY_VERSION,
 };
 use crate::language::language_for_path;
 use crate::rules::RULE_SKILL_NAME_VALIDITY;
@@ -521,10 +521,16 @@ pub(crate) fn coverage_entries(
         return Vec::new();
     }
     let mut entries = Vec::new();
-    let expected_hosts_detail = format!(
-        "External references point only to producer-associated expected hosts ({}), under host policy {}. Association only: this is not authorization to send data, follow redirects, or treat referenced content as safe. Redirect targets and host ownership are not observed and can change after audit.{}",
+    let approved_only = external_urls.outcome == ExternalUrlOutcome::ApprovedOnly;
+    let links_detail = format!(
+        "{} ({}), under approved sites list {}. Association only: this is not authorization to send data, follow redirects, or treat referenced content as safe. Redirect targets and host ownership are not observed and can change after audit.{}",
+        if approved_only {
+            "External references point only to approved sites"
+        } else {
+            "External references include sites outside the approved list, and none is used in a way that needs a warning"
+        },
         destinations_summary(&external_urls.destinations),
-        EXPECTED_HOSTS_POLICY_VERSION,
+        APPROVED_SITES_VERSION,
         script_destinations_note(&external_urls.script_destinations),
     );
     let attestations: [(&str, &str, String, bool); 5] = [
@@ -551,9 +557,13 @@ pub(crate) fn coverage_entries(
         ),
         (
             "VTD-0124",
-            "External references limited to expected hosts (association only)",
-            expected_hosts_detail,
-            external_urls.outcome == ExternalUrlOutcome::ExpectedHostsOnly,
+            if approved_only {
+                "External references limited to approved sites (association only)"
+            } else {
+                "No external reference needs a warning (association only)"
+            },
+            links_detail,
+            approved_only || external_urls.outcome == ExternalUrlOutcome::NoWarningNeeded,
         ),
         (
             RULE_SKILL_NAME_VALIDITY,

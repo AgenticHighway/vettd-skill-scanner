@@ -13,6 +13,7 @@ module) without modification.
 |---|---|
 | `crates/vettd-skill-scanner/` | the scanner engine — see [`lib.rs`](crates/vettd-skill-scanner/src/lib.rs) for the entry point and contract |
 | `crates/http-shim/` | localhost HTTP sidecar exposing the scanner to the scanner suite — `GET /health` + `POST /scan` on `127.0.0.1` (`VETTD_SHIM_PORT`, default 8788); response carries findings, structural flags, and the scanner version |
+| [`docs/approved-sites.md`](docs/approved-sites.md) | the approved sites for the outside-link check: who belongs, who owns the list, how to change it |
 
 ## Build & test
 
