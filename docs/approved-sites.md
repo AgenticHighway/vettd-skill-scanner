@@ -15,6 +15,7 @@ site without needing it here.
 | Sends data to it | Medium | No warning | Low |
 | Runs something downloaded from it | Medium | Low | Low |
 | Installs or clones code from it | Low | No warning | No warning |
+| Fetches content from it | Low | No warning | No warning |
 | Uses the link in wording the scanner can't place | Low | No warning | No warning |
 | Only mentions it | No warning | No warning | No warning |
 
@@ -28,8 +29,8 @@ such as `http://db/`, and the names reserved for examples (`example.com`,
 
 License and notice files get one allowance. The pages of the organizations
 behind the common licenses (such as `apache.org` and `gnu.org`) count as
-approved there, and wording the scanner can't place is ignored. A link the file
-tells the agent to act on is judged like any other. Those hosts are in
+approved there, and a fetch or wording the scanner can't place is ignored. A link
+the file tells the agent to act on in any other way is judged like any other. Those hosts are in
 `LICENSE_BOILERPLATE_HOSTS`, not on this list.
 
 Being on the list says who runs a site. It is not a permission to send data

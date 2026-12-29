@@ -466,7 +466,7 @@ pub fn scan_skill_with_repo_context(
 
     // External URL check. A link is a finding only when the text acts on it
     // and its site is not approved (expected_hosts.rs). A scan with no URLs
-    // (VTD-0093), or with none that needs a warning (VTD-0124), is a pass
+    // (VTD-0093), or with no use recognized as needing one (VTD-0124), is a pass
     // attestation on the coverage channel, not a finding — see
     // coverage_entries(). The hosts a skill declares as its own homepage or
     // repository are judged like any other: a skill cannot approve itself.
@@ -528,7 +528,7 @@ pub fn scan_skill_with_repo_context(
             .flatten()
             // `max_by` keeps the last of equals, so walk the files backwards.
             .rev()
-            .max_by(|(_, a), (_, b)| a.severity.cmp(&b.severity));
+            .max_by(|(_, a), (_, b)| a.strength().cmp(&b.strength()));
         let outcome = if let Some((path, warning)) = warning {
             findings.push(Finding {
                 rule_id: RULE_EXTERNAL_URL_REFERENCE.to_string(),
