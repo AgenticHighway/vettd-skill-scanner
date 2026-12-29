@@ -82,7 +82,7 @@ impl DestinationKind {
             LinkUse::Mention | LinkUse::Unclear => Self::Association,
             LinkUse::Fetches => Self::RetrievedContent,
             LinkUse::Installs => Self::DeclaredDependency,
-            LinkUse::Sends => Self::OutboundDestination,
+            LinkUse::Sends | LinkUse::Reroutes => Self::OutboundDestination,
             LinkUse::RunsDownload => Self::ExecutableDownload,
             LinkUse::Follows => Self::FollowedPage,
         }
@@ -698,7 +698,7 @@ fn judge(usage: LinkUse, standing: Standing) -> Option<(Severity, &'static str)>
     let severity = match (standing, usage) {
         (_, Mention) | (Local, _) => return None,
         (NotApproved, Follows | RunsDownload | Sends) => Severity::Medium,
-        (NotApproved, Installs | Fetches | Unclear) => Severity::Low,
+        (NotApproved, Installs | Reroutes | Fetches | Unclear) => Severity::Low,
         // Calling an approved API is ordinary. Doing what it returns is not.
         (ApprovedService, Follows | RunsDownload) => Severity::Medium,
         // No site can be judged, but the text still acts on one.
@@ -717,6 +717,7 @@ fn judge(usage: LinkUse, standing: Standing) -> Option<(Severity, &'static str)>
         RunsDownload => "Runs a script downloaded from an outside site",
         Sends => "Sends data to an outside site",
         Installs => "Installs or clones code from an outside site",
+        Reroutes => "Sends the agent's traffic through an outside site",
         Fetches => "Fetches content from an outside site",
         Unclear | Mention => "Uses an outside link in wording the scanner can't place",
     };

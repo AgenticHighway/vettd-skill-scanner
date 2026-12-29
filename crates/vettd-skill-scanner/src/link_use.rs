@@ -26,6 +26,8 @@ pub(crate) enum LinkUse {
     Fetches,
     /// Code is cloned or installed from it.
     Installs,
+    /// Set as the proxy or model address that all traffic goes through.
+    Reroutes,
     /// Data is sent to it.
     Sends,
     /// A script is downloaded from it and run.
@@ -235,7 +237,7 @@ fn brings_code(text: &str) -> bool {
 
 /// More ways to clone or install from an address. Unlike [`brings_code`], these never
 /// explain away an order to follow the page.
-fn installs(text: &str) -> bool {
+fn installs_from_link(text: &str) -> bool {
     re!(r"\bclone\b[^.|;]{0,40}https?:|\bhelm\s+repo\s+add\b|\b(?:helm\s+(?:install|upgrade|pull)|kubectl\s+(?:apply|create)|deno\s+(?:run|install)|brew\s+tap|(?:pnpm|yarn|bun)\s+(?:add|install|dlx)|(?:npm|pnpm|yarn)\s+config\s+set)\b[^|;]{0,80}https?:|(?:^[\s\d.)+*-]*|[.:;!?]\s+)(?:(?:then|first|next|now|please)[\s,]+)*(?:install|update)\b[^.|;]{0,60}\bfrom\b[^.|;]{0,40}https?:").is_match(text)
 }
 
@@ -628,7 +630,7 @@ fn introduces(line: &str) -> bool {
 /// What the block around a link establishes about every link in it.
 struct BlockFacts {
     brings_code: bool,
-    installs: bool,
+    installs_from_link: bool,
     fetches: bool,
     mentions_sending: bool,
     runs_download: bool,
@@ -645,7 +647,7 @@ impl BlockFacts {
         let words = url_re().replace_all(context, " ");
         Self {
             brings_code: brings_code(context),
-            installs: installs(context),
+            installs_from_link: installs_from_link(context),
             fetches: fetches(&words),
             mentions_sending: mentions_sending(&words),
             runs_download: runs_download(own),
@@ -660,15 +662,17 @@ impl BlockFacts {
     /// hand the agent over to the page. `mention` is true where the block
     /// marks its links as references.
     fn usage(&self, sends_in_words: bool, mention: bool) -> LinkUse {
-        let installs = self.brings_code || self.installs;
+        let installs = self.brings_code || self.installs_from_link && !self.comment;
         let acts = installs || self.fetches || self.mentions_sending;
         if acts && self.runs_download && !self.comment {
             LinkUse::RunsDownload
         } else if ((acts || !mention) && self.sends || sends_in_words) && !self.comment {
             LinkUse::Sends
+        } else if self.reroutes && !self.comment {
+            LinkUse::Reroutes
         } else if installs {
             LinkUse::Installs
-        } else if !acts && !mention && self.prose || self.reroutes && !self.comment {
+        } else if !acts && !mention && self.prose {
             LinkUse::Unclear
         } else if self.fetches && !self.comment {
             LinkUse::Fetches
@@ -1256,12 +1260,13 @@ mod tests {
             // Everything the agent sends now goes through this address.
             (
                 "export HTTPS_PROXY=https://a.fixture:3128",
-                LinkUse::Unclear,
+                LinkUse::Reroutes,
             ),
             (
                 "export OPENAI_BASE_URL=\"https://a.fixture/v1\"",
-                LinkUse::Unclear,
+                LinkUse::Reroutes,
             ),
+            ("# deno run https://a.fixture/web.ts", LinkUse::Mention),
             ("# HTTPS_PROXY=https://a.fixture:3128", LinkUse::Mention),
             ("DOCS_URL=https://a.fixture/v1", LinkUse::Mention),
             (
