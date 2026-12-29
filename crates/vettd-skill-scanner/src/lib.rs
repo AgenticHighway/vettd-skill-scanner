@@ -32,6 +32,7 @@ pub mod consts;
 /// it in `vettd --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod approved_sites;
 mod checks;
 mod coverage;
 mod dependency_coverage;
@@ -40,6 +41,7 @@ mod evidence;
 mod expected_hosts;
 mod finding;
 mod language;
+mod link_use;
 mod result;
 mod rfc3339;
 mod rules;

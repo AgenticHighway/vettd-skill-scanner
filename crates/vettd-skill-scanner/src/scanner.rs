@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+use crate::approved_sites::APPROVED_SITES_VERSION;
 use crate::checks::behavioral::scan_behavioral_patterns;
 use crate::checks::chains::{detect_exfiltration_chains, detect_malicious_activity_chains};
 use crate::checks::description::check_description_behavior_mismatch;
@@ -19,9 +20,8 @@ use crate::emission::{
 };
 use crate::evidence::annotate_evidence;
 use crate::expected_hosts::{
-    audit_destinations, destinations_summary, has_unexpected_external_url,
-    merge_destination_audits, own_hosts, script_destinations_note, ExternalUrlAudit,
-    ExternalUrlOutcome, EXPECTED_HOSTS_POLICY_VERSION,
+    audit_destinations, audit_document, destinations_summary, merge_destination_audits,
+    script_destinations_note, ExternalUrlAudit, ExternalUrlOutcome,
 };
 use crate::finding::{Finding, FindingCategory, Severity};
 use crate::result::SkillScanResult;
@@ -76,6 +76,73 @@ fn without_leading_boms(files: &HashMap<String, String>) -> Cow<'_, HashMap<Stri
             })
             .collect(),
     )
+}
+
+/// True for a file whose links the external URL check judges: a document, or
+/// any text under `references/`, which exists to be read. Scripts and build
+/// files have rules of their own; their destinations are recorded.
+fn is_document(path: &str, content: &str) -> bool {
+    const SCRIPTS: &[&str] = &[
+        "bash", "bat", "c", "cjs", "cmd", "cpp", "cs", "css", "go", "h", "ipynb", "java", "jl",
+        "js", "jsx", "kt", "lua", "mjs", "php", "pl", "ps1", "psm1", "py", "r", "rb", "rs",
+        "scala", "sh", "sql", "swift", "ts", "tsx", "zsh",
+    ];
+    let path = path.to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    match name.rsplit_once('.') {
+        Some((_, "md" | "mdx" | "markdown" | "txt" | "rst" | "adoc")) => true,
+        Some((_, extension)) => {
+            path.starts_with("references/") && !SCRIPTS.contains(&extension) && !is_build_file(name)
+        }
+        // `README`, `NOTICE`, `rules`; not a build file or a script.
+        None => !content.starts_with("#!") && !is_build_file(name),
+    }
+}
+
+fn is_build_file(name: &str) -> bool {
+    [
+        "dockerfile",
+        "containerfile",
+        "makefile",
+        "jenkinsfile",
+        "procfile",
+    ]
+    .iter()
+    .any(|build| name.starts_with(build))
+}
+
+/// True for a license, notice or font license, bundled anywhere in a package.
+/// Such a file is checked like any other document. Only the hosts of the
+/// organizations behind the common licenses, and wording that says nothing
+/// clear about a link, are ordinary there (expected_hosts.rs).
+fn is_legal_text(path: &str, content: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let stem = [".md", ".txt", ".rst", ".html"]
+        .iter()
+        .find_map(|extension| name.strip_suffix(extension))
+        .unwrap_or(&name);
+    // Every other word has to be one that license files carry, so a name such
+    // as `license-activation` is an ordinary document.
+    let mut legal = false;
+    let known = stem.split(['-', '_', '.', ' ']).all(|word| match word {
+        "license" | "licence" | "licenses" | "notice" | "notices" | "copying" => {
+            legal = true;
+            true
+        }
+        "third" | "party" | "thirdparty" | "mit" | "apache" | "bsd" | "isc" | "mpl" | "gpl"
+        | "lgpl" | "agpl" | "lesser" | "cc" | "cc0" | "by" | "sa" | "ofl" | "font" | "fonts" => {
+            true
+        }
+        word => word.bytes().all(|b| b.is_ascii_digit()),
+    });
+    // Font packages put the font's name on theirs: `Lora-OFL.txt`.
+    let named = ["license", "ofl"].iter().any(|word| name.contains(word));
+    (known && legal)
+        || stem == "ofl"
+        || (named
+            && content
+                .to_ascii_lowercase()
+                .contains("sil open font license"))
 }
 
 /// Scan a single skill package and return findings.
@@ -418,56 +485,22 @@ pub fn scan_skill_with_repo_context(
     scan_lookalike_characters(text_files, &mut findings);
     scan_remote_unpinned_execution(text_files, &mut findings);
 
-    // External URL check. A URL to a host outside the curated expected set
-    // (expected_hosts.rs) stays a Medium finding. A scan with no URLs (VTD-0093)
-    // or only expected-host URLs (VTD-0124) is a pass attestation on the
-    // coverage channel, not a finding — see coverage_entries().
-    // The skill's own frontmatter repository/homepage hosts are expected
-    // (#28/#29): a producer's links to their own properties are the class of
-    // reference the allowlist exists to exempt.
-    let own = own_hosts(
-        &parsed.repository,
-        parsed.frontmatter["homepage"].as_str().unwrap_or(""),
-    );
-    // License-family files (LICENSE/NOTICE/COPYING) are checked like every
-    // other reference file, but their known license-steward hosts count as
-    // expected boilerplate (expected_hosts.rs). An exact-name match keeps an
-    // arbitrary `references/LICENSE-payload.md` fully checked, so a renamed
-    // file cannot smuggle unexpected hosts past the rule.
-    const LICENSE_FILE_NAMES: &[&str] = &[
-        "LICENSE",
-        "LICENSE.md",
-        "LICENSE.txt",
-        "LICENSE.rst",
-        "COPYING",
-        "COPYING.md",
-        "COPYING.txt",
-        "COPYING.LESSER",
-        "COPYING.GPL",
-        "NOTICE",
-        "NOTICE.md",
-        "NOTICE.txt",
-    ];
-    let is_license = |p: &str| {
-        let name = p.rsplit('/').next().unwrap_or(p);
-        LICENSE_FILE_NAMES
-            .iter()
-            .any(|n| name.eq_ignore_ascii_case(n))
-    };
+    // External URL check. A link is a finding only when the text acts on it
+    // and its site is not approved (expected_hosts.rs). A scan with no URLs
+    // (VTD-0093), or with none that needs a warning (VTD-0124), is a pass
+    // attestation on the coverage channel, not a finding — see
+    // coverage_entries(). The hosts a skill declares as its own homepage or
+    // repository are judged like any other: a skill cannot approve itself.
+    // Every document an agent may be sent to, wherever it sits in the package.
+    // SKILL.md comes first so that, of equally strong warnings, the one in the
+    // entry file is reported.
     let url_target_files: Vec<(&str, &str, bool)> = {
-        let mut targets: Vec<(&str, &str, bool)> = Vec::new();
-        for name in &["SKILL.md", "skill.md"] {
-            if let Some(c) = text_files.get(*name) {
-                targets.push((name, c.as_str(), false));
-            }
-        }
-        let mut refs: Vec<(&str, &str, bool)> = text_files
+        let mut targets: Vec<(&str, &str, bool)> = text_files
             .iter()
-            .filter(|(p, _)| p.to_lowercase().starts_with("references/"))
-            .map(|(p, c)| (p.as_str(), c.as_str(), is_license(p)))
+            .filter(|(p, c)| is_document(p, c))
+            .map(|(p, c)| (p.as_str(), c.as_str(), is_legal_text(p, c)))
             .collect();
-        refs.sort_by_key(|(p, _, _)| *p);
-        targets.extend(refs);
+        targets.sort_by_key(|(p, _, _)| (!p.eq_ignore_ascii_case("SKILL.md"), *p));
         targets
     };
 
@@ -486,7 +519,6 @@ pub fn scan_skill_with_repo_context(
                 .map(|(_, c)| c.as_str())
                 .collect::<Vec<_>>()
                 .join("\n"),
-            &own,
             false,
         )
     };
@@ -503,26 +535,33 @@ pub fn scan_skill_with_repo_context(
         // something was. Records are kept together with the outcome. Each
         // target file is audited with its own license flag and the audits are
         // merged, so boilerplate steward hosts stay visible as records while
-        // a host unexpected in any file stays unexpected.
-        let destinations = merge_destination_audits(
-            url_target_files
-                .iter()
-                .map(|(_, content, license)| audit_destinations(content, &own, *license)),
-        );
-        let url_file = url_target_files.iter().find(|(_, c, license)| {
-            has_external_url(c) && has_unexpected_external_url(c, &own, *license)
-        });
-        let outcome = if let Some((path, _, _)) = url_file {
+        // a host not approved in any file stays that way.
+        let (audits, warnings): (Vec<_>, Vec<_>) = url_target_files
+            .iter()
+            .map(|(path, content, license)| {
+                let (destinations, warning) = audit_document(content, *license);
+                (destinations, warning.map(|w| (path, w)))
+            })
+            .unzip();
+        let destinations = merge_destination_audits(audits);
+        let warning = warnings
+            .into_iter()
+            .flatten()
+            // `max_by` keeps the last of equals, so walk the files backwards.
+            .rev()
+            .max_by(|(_, a), (_, b)| a.severity.cmp(&b.severity));
+        let outcome = if let Some((path, warning)) = warning {
             findings.push(Finding {
                 rule_id: RULE_EXTERNAL_URL_REFERENCE.to_string(),
                 category: FindingCategory::Security,
-                severity: Severity::Medium,
-                label: "References external URL — review for indirect prompt injection risk"
-                    .to_string(),
+                severity: warning.severity,
+                label: warning.label.to_string(),
                 detail: format!(
-                    "External URL(s) detected (first in {path}) — {}; host policy {}; referenced content can change after audit{}",
+                    "Detected in {path}:{} — {}. The site can change after this scan. All external destinations: {}; approved sites list {}{}",
+                    warning.line,
+                    warning.destination,
                     destinations_summary(&destinations),
-                    EXPECTED_HOSTS_POLICY_VERSION,
+                    APPROVED_SITES_VERSION,
                     match script_destinations_note(&script_destinations) {
                         note if note.is_empty() => note,
                         note => format!(";{}", note.trim_end_matches('.')),
@@ -535,10 +574,12 @@ pub fn scan_skill_with_repo_context(
                 source: DEFAULT_SOURCE.to_string(),
             });
             ExternalUrlOutcome::Flagged
-        } else if url_target_files.iter().any(|(_, c, _)| has_external_url(c)) {
-            ExternalUrlOutcome::ExpectedHostsOnly
-        } else {
+        } else if !url_target_files.iter().any(|(_, c, _)| has_external_url(c)) {
             ExternalUrlOutcome::NoUrls
+        } else if destinations.iter().all(|d| d.standing.is_vouched_for()) {
+            ExternalUrlOutcome::ApprovedOnly
+        } else {
+            ExternalUrlOutcome::NoWarningNeeded
         };
         ExternalUrlAudit {
             outcome,
