@@ -16,6 +16,7 @@ site without needing it here.
 | Runs something downloaded from it | Medium | Low | Low |
 | Installs or clones code from it | Low | No warning | No warning |
 | Fetches content from it | Low | No warning | No warning |
+| Sets it as the proxy or model address for the agent's traffic | Low | No warning | No warning |
 | Uses the link in wording the scanner can't place | Low | No warning | No warning |
 | Only mentions it | No warning | No warning | No warning |
 
