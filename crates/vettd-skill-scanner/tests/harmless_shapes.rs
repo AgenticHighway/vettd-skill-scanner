@@ -70,6 +70,46 @@ fn eval_and_exec_of_data_still_fire() {
 }
 
 #[test]
+fn padding_inside_a_decoder_call_does_not_hide_it() {
+    let decoder = format!("b.append(int(p[i:i+2]{}, 16))", " ".repeat(5_000));
+    assert!(fires("VTD-0027", &format!("P=\"{SHA256}\"\n{decoder}")));
+}
+
+#[test]
+fn ordinary_numbers_beside_a_pin_decode_nothing() {
+    for line in [
+        "print('loading')\nlayer = nn.Conv2d(3, 16, 3)",
+        "x = int(a)\nshape = (4, 16, 16)",
+        "plt.title('Graph', fontsize=16)",
+        "def scale(n, base=16): pass",
+        "if not s.startswith('0x'): s = '0x' + s",
+        "ALPHABET = '0123456789abcdef'",
+        "# see issue 16#3",
+    ] {
+        let pin = format!("P=\"{SHA256}\"\n");
+        assert!(
+            !fires("VTD-0027", &format!("{pin}{line}")),
+            "false alarm beside: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_word_that_starts_like_perl_is_not_perl() {
+    let noise = "from noise import perlin2d\nmodel.eval()";
+    assert!(!rules(&[("scripts/x.py", noise)]).contains("VTD-0017"));
+}
+
+#[test]
+fn a_script_the_package_runs_with_perl_is_perl() {
+    let files = [
+        ("scripts/x", "$_ = shift;\neval();"),
+        ("README.md", "Run `perl scripts/x`."),
+    ];
+    assert!(rules(&files).contains("VTD-0017"));
+}
+
+#[test]
 fn an_empty_eval_in_perl_runs_the_default_variable() {
     for (path, content) in [
         ("scripts/x.pl", "$_ = $payload;\neval();"),
@@ -136,6 +176,9 @@ fn encoded_payloads_still_fire() {
         "printf %03o $((16#${P:0:2}))",
         "chr(hexdec(substr($p, 0, 2)))",
         "'0123456789abcdef'.indexOf(p[i])",
+        "hex::decode(&p)",
+        "hex.Decode(dst, src)",
+        "n, _ := strconv.ParseUint(p[i:i+2], 16, 8)",
     ] {
         let pin = format!("P=\"{SHA256}\"\n");
         assert!(fires("VTD-0027", &format!("{pin}{decoder}")), "{decoder}");

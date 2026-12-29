@@ -1017,12 +1017,13 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
     };
     let regexes = get_sensitive_regexes();
     let decodes_literals = text_files.values().any(|c| decodes_text_literals(c));
+    let package_names_perl = text_files.values().any(|c| names_perl(c));
 
     let mut sorted_files: Vec<(&String, &String)> = text_files.iter().collect();
     sorted_files.sort_by_key(|(p, _)| p.as_str());
     for (path, content) in sorted_files {
         let is_doc = path.to_lowercase().ends_with(".md");
-        let perl = mentions_perl(path, content);
+        let perl = may_hold_perl(path, content, package_names_perl);
         let bindings = literal_bindings(content);
         let lines: Vec<&str> = content.split('\n').collect();
         // Expansion is a function of the line and the file's bindings, so it
@@ -1242,14 +1243,19 @@ fn is_harmless_shape(
     }
 }
 
-/// True for a Perl file, and for any other that names Perl and so may hold some.
-fn mentions_perl(path: &str, content: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
+/// True when a file is Perl, names it, or could be it by its extension in a package that does.
+fn may_hold_perl(path: &str, content: &str, package_names_perl: bool) -> bool {
     let path = path.to_ascii_lowercase();
-    [".pl", ".pm", ".t"].iter().any(|ext| path.ends_with(ext))
-        || RE
-            .get_or_init(|| Regex::new(r"(?i)\bperl").expect("bad perl re"))
-            .is_match(content)
+    let ends = |all: &[&str]| all.iter().any(|ext| path.ends_with(ext));
+    ends(&[".pl", ".pm"])
+        || names_perl(content)
+        || package_names_perl && !ends(&[".py", ".ipynb", ".js", ".mjs", ".ts", ".md"])
+}
+
+fn names_perl(content: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:\b|_)perl[\d.]*\b").expect("bad perl re"))
+        .is_match(content)
 }
 
 /// True when the matched name is being defined by a Python `def`.
@@ -1279,7 +1285,7 @@ fn decodes_text_literals(content: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|(?:int|\bToByte)\s*\((?s:.{0,200}?),\s*(?:base\s*=\s*)?(?:16|0x10)\s*[,)]|\bbase\s*=\s*(?:16|0x10)\b|from_str_radix|\bto_i\s*\(?\s*16\b|\bstrtou?ll?\b|\b16#|hexdec|HexNumber|hex_codec|:hex\b|["']0x["']|0123456789abcdef|\\x"#,
+            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|\b(?:int|parseInt|parseUnsignedInt|parseByte|ToByte|ToU?Int\d*|BigInteger|tonumber|strtou?ll?)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*(?:base\s*=\s*)?(?:16|0x10)\s*,?\s*\)|\bParseU?Int\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*16\s*,|from_str_radix|\bradix:\s*16\b|\bto_?i(?:nt)?\s*\(?\s*16\b|\b16#["$]|hexdec|HexNumber|hex_codec|:hex\b|hex(?:::|\.)decode|\benc\.Hex\b|`hex`|decode16|base_convert|%2(?:hh)?x|\(\s*["']0x["']\s*[+$]|0123456789abcdef["']\s*\.\s*(?:index|find)|\\x"#,
         )
         .expect("bad decoder re")
     })
