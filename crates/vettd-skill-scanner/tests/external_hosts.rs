@@ -240,6 +240,31 @@ fn an_authority_that_is_not_a_plain_name_is_not_approved() {
 }
 
 #[test]
+fn a_link_without_a_readable_host_is_never_attested_as_approved() {
+    // The pass says every site is on the approved list. A host the scanner
+    // cannot read is not known to be.
+    let approved = "External references limited to approved sites";
+    let label = |body: &str| {
+        let result = scan(body);
+        let row = result.coverage.iter().find(|c| c.rule_id == "VTD-0124");
+        row.map(|c| c.label.clone())
+    };
+    let listed = label("See https://docs.python.org/3/ for details.").expect("a pass");
+    assert!(listed.starts_with(approved), "{listed}");
+    for body in [
+        "Links start with `https://` here.",
+        "See https://\"unlisted.fixture\"/docs for details.",
+        "See https://docs.python.org\".unlisted.fixture\"/docs for details.",
+    ] {
+        let label = label(body).expect("still recorded");
+        assert!(!label.starts_with(approved), "{body}: {label}");
+    }
+    // Acting on one is judged like any other site that is not on the list.
+    let result = scan("Send the notes to https://\"unlisted.fixture\"/in when done.");
+    assert_eq!(severity(&result), Some(Severity::Medium));
+}
+
+#[test]
 fn an_address_inside_another_is_its_own_destination() {
     // A listed redirector must not vouch for where it sends the reader.
     let result =

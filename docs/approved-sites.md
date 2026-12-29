@@ -22,7 +22,11 @@ site without needing it here.
 
 "Host left to be filled in" covers `https://<your-server>/`, addresses and
 `.internal` or `.local` names on a private network, and sample addresses in a
-cloud provider's zone.
+cloud provider's zone. It also covers a link with nothing after `https://`. Text
+that only talks about `https://` never warns.
+
+A link counts as not on the list where the scanner can't tell where its host
+ends.
 
 Names that lead to no outside site never warn: `localhost`, a bare service name
 such as `http://db/`, and the names reserved for examples (`example.com`,

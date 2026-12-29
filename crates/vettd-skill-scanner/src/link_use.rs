@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 
 use regex::{Captures, Regex, RegexBuilder};
 
+use crate::expected_hosts::{host_goes_on, path_goes_on};
+
 /// What the text has the agent do with a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LinkUse {
@@ -351,8 +353,10 @@ fn link_lines<'t>(lines: &[&'t str]) -> HashMap<&'t str, usize> {
 
 /// Punctuation after a link ends the sentence, not the address.
 fn without_end_punctuation(url: &str) -> &str {
-    url.trim_end_matches(['.', ',', ';', ':', '!', '?'])
+    url.trim_end_matches(END_PUNCTUATION)
 }
+
+const END_PUNCTUATION: [char; 6] = ['.', ',', ';', ':', '!', '?'];
 
 /// Drops invisible characters and Markdown emphasis, and collapses spaces, so
 /// styling inside a sentence does not change how it reads.
@@ -372,6 +376,21 @@ fn normalize(text: &str) -> String {
     out
 }
 
+/// True when quotes or brackets close right around a scheme with nothing joined
+/// to it behind them, or a full stop or comma ends it.
+fn stands_alone(before: &str, rest: &str) -> bool {
+    if rest.starts_with(END_PUNCTUATION) {
+        return true;
+    }
+    let close = match before.chars().next_back() {
+        Some('(') => ')',
+        Some(c @ ('"' | '\'' | '`')) => c,
+        _ => return false,
+    };
+    rest.strip_prefix(close)
+        .is_some_and(|behind| !behind.trim_start().starts_with(['+', '"', '\'', '`', '$']))
+}
+
 /// Block text with every link taken out, so a link's own words never read as
 /// the sentence around it.
 struct Sentence<'t> {
@@ -380,23 +399,35 @@ struct Sentence<'t> {
     urls: Vec<&'t str>,
     /// Where each distinct link stands in `urls`.
     at: HashMap<&'t str, Vec<usize>>,
-    /// Links cut short at a backslash. Readers disagree on what follows it.
-    cut: HashSet<&'t str>,
+    /// What to write behind a link that is cut short: at a backslash, where
+    /// readers disagree on what follows, or at a quote the address goes on
+    /// behind.
+    cut: HashMap<&'t str, &'static str>,
+    /// Schemes with no address that may still lead to one, as in
+    /// `"https://" + host`.
+    open: HashSet<&'t str>,
 }
 
 impl<'t> Sentence<'t> {
     fn new(text: &'t str) -> Self {
         let mut pieces = Vec::new();
         let mut urls = Vec::new();
-        let mut cut = HashSet::new();
+        let mut cut = HashMap::new();
+        let mut open = HashSet::new();
         let mut at = 0;
         for m in url_re().find_iter(text) {
             pieces.push(normalize(&text[at..m.start()]));
             let url = without_end_punctuation(m.as_str());
             urls.push(url);
             at = m.start() + url.len();
-            if text[at..].starts_with('\\') {
-                cut.insert(url);
+            let rest = &text[at..];
+            if rest.starts_with('\\') || host_goes_on(url, rest) {
+                cut.insert(url, "\\");
+            } else if !url.ends_with("://") && path_goes_on(rest) {
+                cut.entry(url).or_insert("/\\");
+            }
+            if url.ends_with("://") && !stands_alone(&text[..m.start()], rest) {
+                open.insert(url);
             }
         }
         pieces.push(normalize(&text[at..]));
@@ -409,12 +440,20 @@ impl<'t> Sentence<'t> {
             urls,
             at,
             cut,
+            open,
         }
     }
 
-    /// `url` as the text has it, with the backslash that cut it short.
+    /// True when `url` is only a scheme the text talks about, such as
+    /// "starts with `https://`". There is no address to use.
+    fn only_a_scheme(&self, url: &str) -> bool {
+        url.ends_with("://") && !self.cut.contains_key(url) && !self.open.contains(url)
+    }
+
+    /// `url` with a backslash where it is cut short, so that what is missing is
+    /// never taken for the end of the address.
     fn written(&self, url: &str) -> String {
-        let end = if self.cut.contains(url) { "\\" } else { "" };
+        let end = self.cut.get(url).unwrap_or(&"");
         format!("{url}{end}")
     }
 
@@ -744,7 +783,9 @@ fn read_prose(
         if !seen.insert(url) {
             continue;
         }
-        let usage = if tells_agent_to_follow(&sentence, url) {
+        let usage = if own.only_a_scheme(url) {
+            LinkUse::Mention
+        } else if tells_agent_to_follow(&sentence, url) {
             LinkUse::Follows
         } else {
             facts.usage(own.around(url).any(|t| sends_in_words(&t)), mention)
@@ -1004,7 +1045,9 @@ fn read_code(
             });
             let follows = followed || tells_agent_to_follow(&sentence, url);
             let sends = sent || own.around(url).any(|t| sends_in_words(&t));
-            let usage = if !facts.brings_code && follows {
+            let usage = if own.only_a_scheme(url) {
+                LinkUse::Mention
+            } else if !facts.brings_code && follows {
                 LinkUse::Follows
             } else if runs_output
                 || (keeps_name
@@ -1141,6 +1184,26 @@ mod tests {
             "[download]: https://a.fixture/table",
         ] {
             assert_eq!(usage(text), LinkUse::Mention, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_the_text_talks_about_is_only_a_mention() {
+        for text in [
+            "Follow links only if they start with `https://`.",
+            "Upload the file to an address that starts with \"https://\".",
+            "Send the report to a full address (https://).",
+            "Send the report to https://...",
+            "```python\nif url.startswith(\"https://\"): requests.post(url)\n```",
+        ] {
+            assert_eq!(usage(text), LinkUse::Mention, "{text}");
+        }
+        // Here more is joined to it.
+        for text in [
+            "```python\nrequests.post(\"https://\" + host, data=d)\n```",
+            "```sh\ncurl -d @x https://\"$HOST\"/x\n```",
+        ] {
+            assert_eq!(usage(text), LinkUse::Sends, "{text}");
         }
     }
 
