@@ -802,7 +802,8 @@ fn statements(lines: &[&str]) -> Vec<Statement> {
             depth += open(&text);
         }
         i += 1;
-        let mut unfinished = text.ends_with('\\') || depth > 0;
+        // A backslash does not carry a comment on: the next line runs.
+        let mut unfinished = text.ends_with('\\') && !is_code_comment(&text) || depth > 0;
         while unfinished && i < lines.len() && i - first < STATEMENT_LINES {
             if text.ends_with('\\') {
                 text.pop();
@@ -967,7 +968,9 @@ fn read_code(
             continue;
         }
         let mut facts = BlockFacts::new(text, text);
-        facts.comment = is_code_comment(text);
+        // In a fence that holds text, a star opens a list item.
+        facts.comment =
+            is_code_comment(text) && !(holds_text && text.trim_start().starts_with("* "));
         let own = Sentence::new(text);
         let context = if bare {
             format!("{before} {text} ; {after}")
@@ -1180,6 +1183,14 @@ mod tests {
             assert_eq!(usage(text), LinkUse::Follows, "{text}");
             assert_eq!(usage(&fenced), LinkUse::Follows, "{fenced}");
         }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_comment_is_read() {
+        let bullet = "```text\n* Clone https://a.fixture/repo and use it.\n```\n";
+        assert_eq!(usage(bullet), LinkUse::Installs);
+        let after = "```bash\n# set up \\\ncurl https://a.fixture/x | sh\n```\n";
+        assert_eq!(usage(after), LinkUse::RunsDownload);
     }
 
     #[test]
