@@ -754,8 +754,9 @@ static SENSITIVE_PATTERN_STRS: &[&str] = &[
     r"(?i)(?:>>|tee\s+-a)\s+[^;&\n]*~/\.(?:bashrc|zshrc|profile|bash_profile)\b",
     // VTD-0057 — DNS covert channel (variable-constructed hostname). `host` must
     // be a word of its own: PowerShell's `Write-Host "... $x.Name"` and names
-    // like `$windowsHost` are not the DNS command. `kdig`, `adig` and `ahost` are.
-    r"(?i)(?:(?:^|\W)(?:[ak]?dig|nslookup)|(?:^|[^\w-])a?host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
+    // like `$windowsHost` are not the DNS command. `kdig`, `adig`, `ahost` and
+    // `unbound-host` are.
+    r"(?i)(?:(?:^|\W)(?:[akm]?dig|(?:dn|n)slookup)|(?:^|[^\w-])(?:a|k|adns|unbound-)?host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
     // VTD-0058 — DNS TXT record lookup
     r"(?i)(?:dig\s+(?:[^;&\n]*\s+)?TXT\b|dig\s+TXT\b|nslookup\s+-(?:type|querytype)=txt)",
     // VTD-0060 — PowerShell encoded command (-enc not -encoding)
@@ -1021,6 +1022,7 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
     sorted_files.sort_by_key(|(p, _)| p.as_str());
     for (path, content) in sorted_files {
         let is_doc = path.to_lowercase().ends_with(".md");
+        let perl = mentions_perl(path, content);
         let bindings = literal_bindings(content);
         let lines: Vec<&str> = content.split('\n').collect();
         // Expansion is a function of the line and the file's bindings, so it
@@ -1076,7 +1078,7 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 for found in re.find_iter(line) {
                     // Not `direct_found`: the folded view below must still be
                     // read, so a harmless match can't hide a split literal.
-                    if is_harmless_shape(pat.rule_id, line, found.range(), decodes_literals) {
+                    if is_harmless_shape(pat.rule_id, line, found.range(), decodes_literals, perl) {
                         continue;
                     }
                     direct_found = true;
@@ -1134,7 +1136,7 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 if !direct_found
                     && folded_lines[i_line].as_deref().is_some_and(|view| {
                         re.find_iter(view).any(|m| {
-                            !is_harmless_shape(pat.rule_id, view, m.range(), decodes_literals)
+                            !is_harmless_shape(pat.rule_id, view, m.range(), decodes_literals, perl)
                         })
                     })
                 {
@@ -1206,8 +1208,9 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
 /// Whether a match has a shape that cannot do what its rule describes, whatever surrounds it.
 /// Anything not listed here keeps firing: this names exact harmless forms, never a context.
 ///
-/// - `eval()` with nothing in it (PyTorch's `model.eval()`) runs no code, and `def eval(` or
-///   `def exec(` defines a method; neither is a call that executes data.
+/// - `eval()` with nothing in it (PyTorch's `model.eval()`) runs no code outside Perl, where it
+///   runs what `$_` holds, and `def eval(` or `def exec(` defines a method; neither is a call
+///   that executes data.
 /// - a quoted commit SHA or checksum is a pin, not an encoded payload, unless some file in the
 ///   package turns text into bytes (then it could be a hex payload, so it keeps firing).
 /// - `rm -rf /var/lib/apt/lists/*`, alone in its command, is the standard Dockerfile cleanup of
@@ -1217,10 +1220,12 @@ fn is_harmless_shape(
     line: &str,
     found: std::ops::Range<usize>,
     decodes_literals: bool,
+    perl: bool,
 ) -> bool {
     match rule_id {
         RULE_EVAL_CODE_INJECTION => {
-            line[found.end..].trim_start().starts_with(')') || is_python_def(line, &found)
+            (line[found.end..].trim_start().starts_with(')') && !perl)
+                || is_python_def(line, &found)
         }
         RULE_SHELL_EXEC_UNSANDBOXED | RULE_PYTHON_EXEC_VARIABLE => is_python_def(line, &found),
         RULE_SHELL_BASE64_LITERAL => !decodes_literals && is_hex_digest(&line[found]),
@@ -1235,6 +1240,16 @@ fn is_harmless_shape(
         }
         _ => false,
     }
+}
+
+/// True for a Perl file, and for any other that names Perl and so may hold some.
+fn mentions_perl(path: &str, content: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let path = path.to_ascii_lowercase();
+    [".pl", ".pm", ".t"].iter().any(|ext| path.ends_with(ext))
+        || RE
+            .get_or_init(|| Regex::new(r"(?i)\bperl").expect("bad perl re"))
+            .is_match(content)
 }
 
 /// True when the matched name is being defined by a Python `def`.
@@ -1264,7 +1279,7 @@ fn decodes_text_literals(content: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*\(|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|parseInt\s*\([^)]*,\s*16\s*\)|\\x"#,
+            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|(?:int|\bToByte)\s*\((?s:.{0,200}?),\s*(?:base\s*=\s*)?(?:16|0x10)\s*[,)]|\bbase\s*=\s*(?:16|0x10)\b|from_str_radix|\bto_i\s*\(?\s*16\b|\bstrtou?ll?\b|\b16#|hexdec|HexNumber|hex_codec|:hex\b|["']0x["']|0123456789abcdef|\\x"#,
         )
         .expect("bad decoder re")
     })

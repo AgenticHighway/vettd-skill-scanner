@@ -70,6 +70,20 @@ fn eval_and_exec_of_data_still_fire() {
 }
 
 #[test]
+fn an_empty_eval_in_perl_runs_the_default_variable() {
+    for (path, content) in [
+        ("scripts/x.pl", "$_ = $payload;\neval();"),
+        ("scripts/x.sh", "perl -e '$_ = <STDIN>; eval()'"),
+        ("scripts/x", "#!/usr/bin/env perl\n$_ = $payload; eval ( );"),
+    ] {
+        assert!(
+            rules(&[(path, content)]).contains("VTD-0017"),
+            "missed: {content}"
+        );
+    }
+}
+
+#[test]
 fn a_split_literal_is_still_seen_next_to_a_harmless_match() {
     let direct = "payload = 'x'\n'ev' + 'al(payload)'";
     assert!(
@@ -107,6 +121,21 @@ fn encoded_payloads_still_fire() {
         "perl -e \"print hex $P\"",
         "echo $P | basenc --base16 -d | sh",
         "printf \"\\$(printf %o 0x$pair)\"",
+        "b.append(int(p[i:i+2], base=16))",
+        "b = [int(''.join(x), 16) for x in pairs]",
+        "b = int(\n    f(p),\n    16,\n)",
+        "s += String.fromCharCode(parseInt(p.substr(i, 2), 16))",
+        "c = Number('0x' + p.substr(i, 2))",
+        "print pack 'H*', $p",
+        "[byte]::Parse($p.Substring($i, 2), 'HexNumber')",
+        "[System.Convert]::ToByte($p.Substring($i, 2), 16)",
+        "p.scan(/../).map { |x| x.to_i(16).chr }.join",
+        "p.scan(/../).map(&:hex)",
+        "u8::from_str_radix(&p[i..i + 2], 16)",
+        "codecs.decode(p, 'hex_codec')",
+        "printf %03o $((16#${P:0:2}))",
+        "chr(hexdec(substr($p, 0, 2)))",
+        "'0123456789abcdef'.indexOf(p[i])",
     ] {
         let pin = format!("P=\"{SHA256}\"\n");
         assert!(fires("VTD-0027", &format!("{pin}{decoder}")), "{decoder}");
