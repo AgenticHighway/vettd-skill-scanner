@@ -230,7 +230,7 @@ fn runs_download(text: &str) -> bool {
 
 /// Code is brought in or run: an install, a clone, or a fetch that executes.
 fn brings_code(text: &str) -> bool {
-    pipes_into_interpreter(text) || re!(r#"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|invoke-expression|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval|python3?)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|\bnpx\s+(?:-y\s+|--yes\s+)?https?:|\bpip3?\s+install\b.*(?:git\+)?https?:|\bnpm\s+(?:i|install)\b.*https?:|\bgit\s+clone\b|\b(?:claude|codex|gemini) mcp add\b|\bskills? add\b|\buvx?\b.*--from\s+\S*https?:|\buv\s+(?:add|pip\s+install)\b.*https?:"#).is_match(text)
+    pipes_into_interpreter(text) || re!(r#"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|invoke-expression|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval|python3?)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|\bnpx\s+(?:-y\s+|--yes\s+)?https?:|\bpip3?\s+install\b.*(?:git\+)?https?:|\bnpm\s+(?:i|install)\b.*https?:|\bgit\s+clone\b|\bclone\b[^.|;]{0,40}https?:|\bhelm\s+repo\s+add\b|\b(?:claude|codex|gemini) mcp add\b|\bskills? add\b|\buvx?\b.*--from\s+\S*https?:|\buv\s+(?:add|pip\s+install)\b.*https?:"#).is_match(text)
 }
 
 /// Something is brought back from an address.
@@ -1137,6 +1137,16 @@ mod tests {
     }
 
     #[test]
+    fn a_clone_in_words_is_read_like_the_command() {
+        for text in [
+            "Clone https://a.fixture/repo and build.",
+            "Without a checkout, clone the tools from `https://a.fixture/repo` first.",
+        ] {
+            assert_eq!(usage(text), LinkUse::Installs, "{text}");
+        }
+    }
+
+    #[test]
     fn a_links_own_words_do_not_make_it_a_reference() {
         // The same sentence reads the same whatever the address is called.
         for path in ["pages", "guide", "docs/source"] {
@@ -1192,6 +1202,10 @@ mod tests {
             ("curl -d @notes.txt https://a.fixture/in", LinkUse::Sends),
             ("curl -F file=@a.txt https://a.fixture/in", LinkUse::Sends),
             ("git clone https://a.fixture/repo", LinkUse::Installs),
+            (
+                "helm repo add charts https://a.fixture/charts",
+                LinkUse::Installs,
+            ),
             (
                 "pip install https://a.fixture/pkg.tar.gz",
                 LinkUse::Installs,
