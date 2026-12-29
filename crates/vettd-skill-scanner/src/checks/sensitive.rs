@@ -1018,12 +1018,14 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
     let regexes = get_sensitive_regexes();
     let decodes_literals = text_files.values().any(|c| decodes_text_literals(c));
     let package_names_perl = text_files.values().any(|c| names_perl(c));
+    let run_by_perl: HashSet<&str> = text_files.values().flat_map(|c| run_by_perl(c)).collect();
 
     let mut sorted_files: Vec<(&String, &String)> = text_files.iter().collect();
     sorted_files.sort_by_key(|(p, _)| p.as_str());
     for (path, content) in sorted_files {
         let is_doc = path.to_lowercase().ends_with(".md");
-        let perl = may_hold_perl(path, content, package_names_perl);
+        let perl = may_hold_perl(path, content, package_names_perl)
+            || run_by_perl.contains(path.rsplit('/').next().unwrap_or(path));
         let bindings = literal_bindings(content);
         let lines: Vec<&str> = content.split('\n').collect();
         // Expansion is a function of the line and the file's bindings, so it
@@ -1252,6 +1254,17 @@ fn may_hold_perl(path: &str, content: &str, package_names_perl: bool) -> bool {
         || package_names_perl && !ends(&[".py", ".ipynb", ".js", ".mjs", ".ts", ".md"])
 }
 
+/// The names of the files `content` hands to `perl`, whatever their extension.
+fn run_by_perl(content: &str) -> impl Iterator<Item = &str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\bperl[\d.]*\s+(?:-\S+\s+)*["']?(?:[^\s"'`;|&]*/)?([^\s"'`;|&/]+)"#)
+            .expect("bad perl command re")
+    })
+    .captures_iter(content)
+    .map(|c| c.get(1).expect("name group").as_str())
+}
+
 fn names_perl(content: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)(?:\b|_)perl[\d.]*\b").expect("bad perl re"))
@@ -1285,7 +1298,7 @@ fn decodes_text_literals(content: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|\b(?:int|parseInt|parseUnsignedInt|parseByte|ToByte|ToU?Int\d*|BigInteger|tonumber|strtou?ll?)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*(?:base\s*=\s*)?(?:16|0x10)\s*,?\s*\)|\bParseU?Int\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*,\s*16\s*,|from_str_radix|\bradix:\s*16\b|\bto_?i(?:nt)?\s*\(?\s*16\b|\b16#["$]|hexdec|HexNumber|hex_codec|:hex\b|hex(?:::|\.)decode|\benc\.Hex\b|`hex`|decode16|base_convert|%2(?:hh)?x|\(\s*["']0x["']\s*[+$]|0123456789abcdef["']\s*\.\s*(?:index|find)|\\x"#,
+            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|\b(?:int|parseInt|parseUnsignedInt|parseByte|parseLong|valueOf|digit|Integer|stoi|stoul|toLong|ToByte|ToU?Int\d*|BigInteger|tonumber|strtou?ll?)\s*\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*,\s*(?:base\s*=\s*)?(?:16|0x10)\s*,?\s*\)|\bParseU?Int\s*\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*,\s*16\s*,|from_str_radix|\bradix:\s*16\b|\bto_?i(?:nt)?\s*\(?\s*16\b|\b16#["$]|hexdec|HexNumber|hex_codec|&:hex\b|hex(?:::|\.)(?:new)?decode|parseHex|\.hex\.chr\b|\benc\.Hex\b|[(,]\s*`hex`|decode16|base_convert|scanf(?s:.{0,200}?)%0?2(?:hh)?x|\(\s*["']0x["']\s*[+$]|0123456789abcdef["']\s*\.\s*(?:index|find)|\\x"#,
         )
         .expect("bad decoder re")
     })

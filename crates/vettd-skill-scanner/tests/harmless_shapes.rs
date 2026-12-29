@@ -85,6 +85,8 @@ fn ordinary_numbers_beside_a_pin_decode_nothing() {
         "if not s.startswith('0x'): s = '0x' + s",
         "ALPHABET = '0123456789abcdef'",
         "# see issue 16#3",
+        "Colours can be `hex` or `rgb`.",
+        "printf(\"%02x\", digest[i]);",
     ] {
         let pin = format!("P=\"{SHA256}\"\n");
         assert!(
@@ -102,11 +104,15 @@ fn a_word_that_starts_like_perl_is_not_perl() {
 
 #[test]
 fn a_script_the_package_runs_with_perl_is_perl() {
-    let files = [
-        ("scripts/x", "$_ = shift;\neval();"),
-        ("README.md", "Run `perl scripts/x`."),
-    ];
-    assert!(rules(&files).contains("VTD-0017"));
+    for name in ["x", "x.py"] {
+        let path = format!("scripts/{name}");
+        let how = format!("Run `perl -w {path}`.");
+        let files = [
+            (path.as_str(), "$_ = shift;\neval();"),
+            ("README.md", how.as_str()),
+        ];
+        assert!(rules(&files).contains("VTD-0017"), "missed: {path}");
+    }
 }
 
 #[test]
@@ -177,6 +183,9 @@ fn encoded_payloads_still_fire() {
         "chr(hexdec(substr($p, 0, 2)))",
         "'0123456789abcdef'.indexOf(p[i])",
         "hex::decode(&p)",
+        "sscanf(p, \"%02hhx\", &b);",
+        "x = Long.parseLong(s, 16)",
+        "b = int(''.join(map(str, list(x))), 16)",
         "hex.Decode(dst, src)",
         "n, _ := strconv.ParseUint(p[i:i+2], 16, 8)",
     ] {
