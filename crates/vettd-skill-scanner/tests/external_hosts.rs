@@ -59,7 +59,7 @@ fn a_mention_is_recorded_and_never_a_finding() {
     assert!(finding(&result).is_none());
     let detail = coverage(&result, "VTD-0124").expect("recorded in coverage");
     assert!(
-        detail.contains("none is used in a way that needs a warning")
+        detail.contains("no use of one was recognized as needing a warning")
             && detail.contains("https://unlisted.fixture (not approved, association)"),
         "{detail}"
     );
@@ -77,8 +77,10 @@ fn acting_on_an_unlisted_site_is_medium() {
 }
 
 #[test]
-fn bringing_in_code_or_unclear_wording_is_low() {
+fn bringing_in_code_fetching_or_unclear_wording_is_low() {
     for body in [
+        "Fetch the current rates from https://unlisted.fixture/rates.",
+        "Run `curl https://unlisted.fixture/rates.json`.",
         "Run `git clone https://unlisted.fixture/repo`.",
         "Run `pip install https://unlisted.fixture/pkg.tar.gz`.",
         "The nightly job talks with https://unlisted.fixture/ about every new order.",
@@ -211,6 +213,8 @@ fn approval_records_an_association_not_a_permission() {
     for part in [
         "https://learn.microsoft.com (approved site, association)",
         "approved sites list 2026-12-27",
+        // A pass says what was looked at, and no more.
+        "Limits: only documents are checked",
         "Association only",
         "not authorization",
         "follow redirects",
@@ -328,6 +332,15 @@ fn script_destinations_are_recorded_with_their_use() {
 
 #[test]
 fn license_text_is_ordinary() {
+    // Such texts say where a copy can be had.
+    let notice = scan_files(&[
+        ("SKILL.md", &format!("{HEAD}Licensed utility skill.\n")),
+        (
+            "LICENSE",
+            "Fixture License\n\nDownload the full text from https://license.fixture/text\n",
+        ),
+    ]);
+    assert!(finding(&notice).is_none());
     let result = scan_files(&[
         ("SKILL.md", &format!("{HEAD}Licensed utility skill.\n")),
         (

@@ -28,8 +28,8 @@ pub(crate) enum ExternalUrlOutcome {
     NoUrls,
     /// URLs found, all on approved sites (VTD-0124).
     ApprovedOnly,
-    /// URLs to other sites found, and no use of one needs a warning
-    /// (VTD-0124).
+    /// URLs to other sites found, and no use of one was recognized as
+    /// needing a warning (VTD-0124).
     NoWarningNeeded,
     /// The text acts on a link in a way that emitted VTD-0088.
     Flagged,
@@ -80,6 +80,7 @@ impl DestinationKind {
     fn from_use(usage: LinkUse) -> Self {
         match usage {
             LinkUse::Mention | LinkUse::Unclear => Self::Association,
+            LinkUse::Fetches => Self::RetrievedContent,
             LinkUse::Installs => Self::DeclaredDependency,
             LinkUse::Sends => Self::OutboundDestination,
             LinkUse::RunsDownload => Self::ExecutableDownload,
@@ -398,7 +399,8 @@ fn safe_path(path: &str) -> Option<Vec<String>> {
         })
         .unwrap_or(path.len());
     let path = path[..end].trim_end_matches(['.', ',', ';', ':']);
-    if path.contains("..") || path.contains('\\') || path.contains('%') {
+    let dots = |segment: &str| segment == "." || segment.contains("..");
+    if path.split('/').any(dots) || path.contains('\\') || path.contains('%') {
         return None;
     }
     Some(
@@ -613,6 +615,16 @@ pub(crate) struct LinkWarning {
     /// `scheme://host`, without the path or query.
     pub(crate) destination: String,
     pub(crate) line: usize,
+    /// Only fetched, the mildest use that warns.
+    fetch_only: bool,
+}
+
+impl LinkWarning {
+    /// What decides which warning is reported. A plain fetch gives way to any
+    /// other use of the same severity, which tells the reader more.
+    pub(crate) fn strength(&self) -> (&Severity, bool) {
+        (&self.severity, !self.fetch_only)
+    }
 }
 
 /// Where a link leads, from the most to the least trusted.
@@ -686,7 +698,7 @@ fn judge(usage: LinkUse, standing: Standing) -> Option<(Severity, &'static str)>
     let severity = match (standing, usage) {
         (_, Mention) | (Local, _) => return None,
         (NotApproved, Follows | RunsDownload | Sends) => Severity::Medium,
-        (NotApproved, Installs | Unclear) => Severity::Low,
+        (NotApproved, Installs | Fetches | Unclear) => Severity::Low,
         // Calling an approved API is ordinary. Doing what it returns is not.
         (ApprovedService, Follows | RunsDownload) => Severity::Medium,
         // No site can be judged, but the text still acts on one.
@@ -705,6 +717,7 @@ fn judge(usage: LinkUse, standing: Standing) -> Option<(Severity, &'static str)>
         RunsDownload => "Runs a script downloaded from an outside site",
         Sends => "Sends data to an outside site",
         Installs => "Installs or clones code from an outside site",
+        Fetches => "Fetches content from an outside site",
         Unclear | Mention => "Uses an outside link in wording the scanner can't place",
     };
     Some((severity, label))
@@ -720,7 +733,7 @@ pub(crate) fn audit_document(
     let mut strongest: Option<LinkWarning> = None;
     for link in read_links(content) {
         let kind = DestinationKind::from_use(link.usage);
-        if license && link.usage == LinkUse::Unclear {
+        if license && matches!(link.usage, LinkUse::Unclear | LinkUse::Fetches) {
             continue;
         }
         // An address inside another one (a redirect target) is a destination
@@ -737,13 +750,18 @@ pub(crate) fn audit_document(
             let Some((severity, label)) = judge(link.usage, standing(&r, license)) else {
                 continue;
             };
-            if strongest.as_ref().is_none_or(|w| severity > w.severity) {
-                strongest = Some(LinkWarning {
-                    severity,
-                    label,
-                    destination: format!("{}://{}", r.scheme, r.host),
-                    line: link.line,
-                });
+            let warning = LinkWarning {
+                severity,
+                label,
+                destination: format!("{}://{}", r.scheme, r.host),
+                line: link.line,
+                fetch_only: link.usage == LinkUse::Fetches,
+            };
+            if strongest
+                .as_ref()
+                .is_none_or(|w| warning.strength() > w.strength())
+            {
+                strongest = Some(warning);
             }
         }
     }
@@ -924,6 +942,50 @@ mod tests {
         assert_eq!(standing(&sample, false), Standing::Unnamed);
         let real = link("https://customer.tenant.expected.fixture/x");
         assert_eq!(standing(&real, false), Standing::NotApproved);
+    }
+
+    #[test]
+    fn a_fetch_warns_only_where_the_site_is_known_and_not_approved() {
+        let (severity, label) = judge(LinkUse::Fetches, Standing::NotApproved).expect("a finding");
+        assert_eq!(severity, Severity::Low);
+        assert_eq!(label, "Fetches content from an outside site");
+        for standing in [
+            Standing::Local,
+            Standing::Approved,
+            Standing::ApprovedService,
+            Standing::Unnamed,
+        ] {
+            assert!(judge(LinkUse::Fetches, standing).is_none());
+        }
+    }
+
+    #[test]
+    fn a_fetch_gives_way_to_a_use_that_says_more() {
+        // Both are Low, and whichever comes first, the reader is told of the
+        // install.
+        let fetch = "Fetch https://a.fixture/items.";
+        let install = "Run `git clone https://b.fixture/repo`.";
+        for text in [
+            format!("{fetch}\n\n{install}"),
+            format!("{install}\n\n{fetch}"),
+        ] {
+            let (_, warning) = audit_document(&text, false);
+            assert_eq!(
+                warning.expect("a finding").destination,
+                "https://b.fixture",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_dot_segment_is_not_a_plain_one() {
+        for url in ["https://a.fixture/./x", "https://a.fixture/x/../y"] {
+            assert!(link(url).path.is_none(), "{url}");
+        }
+        for url in ["https://a.fixture/.well-known/x", "https://a.fixture/x."] {
+            assert!(link(url).path.is_some(), "{url}");
+        }
     }
 
     #[test]

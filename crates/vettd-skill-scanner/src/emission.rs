@@ -523,11 +523,11 @@ pub(crate) fn coverage_entries(
     let mut entries = Vec::new();
     let approved_only = external_urls.outcome == ExternalUrlOutcome::ApprovedOnly;
     let links_detail = format!(
-        "{} ({}), under approved sites list {}. Association only: this is not authorization to send data, follow redirects, or treat referenced content as safe. Redirect targets and host ownership are not observed and can change after audit.{}",
+        "{} ({}), under approved sites list {}. Limits: only documents are checked, scripts are recorded without a check, and wording the scanner does not recognize is not decided. Association only: this is not authorization to send data, follow redirects, or treat referenced content as safe. Redirect targets and host ownership are not observed and can change after audit.{}",
         if approved_only {
             "External references point only to approved sites"
         } else {
-            "External references include sites outside the approved list, and none is used in a way that needs a warning"
+            "External references include sites outside the approved list, and no use of one was recognized as needing a warning"
         },
         destinations_summary(&external_urls.destinations),
         APPROVED_SITES_VERSION,
@@ -560,7 +560,7 @@ pub(crate) fn coverage_entries(
             if approved_only {
                 "External references limited to approved sites (association only)"
             } else {
-                "No external reference needs a warning (association only)"
+                "No use of an external reference recognized as needing a warning (association only)"
             },
             links_detail,
             approved_only || external_urls.outcome == ExternalUrlOutcome::NoWarningNeeded,
