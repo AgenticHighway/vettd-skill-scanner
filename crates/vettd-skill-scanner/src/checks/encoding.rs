@@ -176,6 +176,20 @@ pub(crate) fn scan_hidden_unicode(
     }
 }
 
+/// the URLs every OpenSSF Model Signing bundle (`skill.oms.sig`) carries inside its base64 fields.
+///
+/// compared with the whole matched URL, never as a prefix or a host pattern: an attacker controls
+/// none of these addresses, so a bundle that names any other URL is still reported. a signer with
+/// another certificate authority stays reported until its exact URL is added here.
+const SIGNATURE_BUNDLE_URLS: &[&str] = &[
+    // type names in the signed statement; identifiers, not links to fetch
+    "https://in-toto.io/Statement/v1",
+    "https://model_signing/signature/v1.0",
+    // where NVIDIA's certificates say to check their status. the final `0` is not part of the
+    // address: it is the certificate's next byte (a DER SEQUENCE tag, 0x30), read as text
+    "http://ocsp.ndis.nvidia.com0",
+];
+
 /// attempts to decode a base64 string using three strategies in order: standard, padded, and URL-safe.
 ///
 /// # Note
@@ -314,8 +328,8 @@ pub(crate) fn check_base64_payloads(
     let assign_re = SHELL_VAR_ASSIGN_RE.get_or_init(|| {
         Regex::new(r#"[A-Z_][A-Z0-9_]*=["']([^"'\r\n]{32,})["']"#).expect("bad shell var re")
     });
-    let url_re =
-        OBFUSC_URL_RE.get_or_init(|| Regex::new(r#"https?://[^\s)>\]"']+"#).expect("bad url re"));
+    let url_re = OBFUSC_URL_RE
+        .get_or_init(|| Regex::new(r#"(?i)https?://[^\s)>\]"']+"#).expect("bad url re"));
     let valid_b64_re = SHELL_VAR_VALID_RE
         .get_or_init(|| Regex::new(r"^[A-Za-z0-9+/=_-]+$").expect("bad valid b64 re"));
     let sinks = get_network_sink_regexes();
@@ -410,7 +424,11 @@ pub(crate) fn check_base64_payloads(
                 }
             }
 
-            if !matched_dangerous && url_re.is_match(&decoded) {
+            if !matched_dangerous
+                && url_re
+                    .find_iter(&decoded)
+                    .any(|url| !SIGNATURE_BUNDLE_URLS.contains(&url.as_str()))
+            {
                 findings.push(Finding {
                     rule_id: RULE_OBFUSCATED_EXTERNAL_URL.to_string(),
                     category: FindingCategory::Security,
