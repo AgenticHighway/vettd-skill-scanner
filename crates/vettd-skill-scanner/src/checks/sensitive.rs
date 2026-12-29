@@ -752,8 +752,11 @@ static SENSITIVE_PATTERN_STRS: &[&str] = &[
     r"~/\.config/systemd/user/[^/\s]+\.service\b",
     // VTD-0051 — shell rc persistence
     r"(?i)(?:>>|tee\s+-a)\s+[^;&\n]*~/\.(?:bashrc|zshrc|profile|bash_profile)\b",
-    // VTD-0057 — DNS covert channel (variable-constructed hostname)
-    r"(?i)(?:dig|nslookup|host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
+    // VTD-0057 — DNS covert channel (variable-constructed hostname). `host` must
+    // be a word of its own: PowerShell's `Write-Host "... $x.Name"` and names
+    // like `$windowsHost` are not the DNS command. `kdig`, `adig`, `ahost` and
+    // `unbound-host` are.
+    r"(?i)(?:(?:^|\W)(?:[akm]?dig|(?:dn|n)slookup)|(?:^|[^\w-])(?:a|k|adns|unbound-)?host)\s+[^;&\n]*\$(?:[{(]?[A-Za-z_]\w*[})]?)\s*\.[a-zA-Z]",
     // VTD-0058 — DNS TXT record lookup
     r"(?i)(?:dig\s+(?:[^;&\n]*\s+)?TXT\b|dig\s+TXT\b|nslookup\s+-(?:type|querytype)=txt)",
     // VTD-0060 — PowerShell encoded command (-enc not -encoding)
@@ -879,6 +882,31 @@ fn keep_best(
     }
 }
 
+/// Counts the lines of a file that any pattern of `rule_id` matches.
+///
+/// One finding is reported per rule per file and it cites one line, so a reader
+/// of the finding cannot otherwise tell whether the cited line is the only one.
+/// The count is deliberately wider than what is reported: it ignores `code_only`
+/// and the flow gates, and it reads the folded view too, so a count of 1 means
+/// that nothing else in the file matches the rule in any form it knows.
+fn matching_line_count(rule_id: &str, lines: &[&str], folded_lines: &[Option<String>]) -> usize {
+    let regexes: Vec<&Regex> = SENSITIVE_PATTERNS
+        .iter()
+        .zip(get_sensitive_regexes())
+        .filter(|(pat, _)| pat.rule_id == rule_id)
+        .map(|(_, re)| re)
+        .collect();
+    lines
+        .iter()
+        .zip(folded_lines)
+        .filter(|(line, folded)| {
+            regexes.iter().any(|re| {
+                re.is_match(line) || folded.as_deref().is_some_and(|view| re.is_match(view))
+            })
+        })
+        .count()
+}
+
 /// scans all text files against every pattern in `SENSITIVE_PATTERNS`.
 ///
 /// for `.md` files, patterns with `code_only` set are skipped, and `doc_severity`
@@ -988,11 +1016,16 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
         secrets_check_failed: false,
     };
     let regexes = get_sensitive_regexes();
+    let decodes_literals = text_files.values().any(|c| decodes_text_literals(c));
+    let package_names_perl = text_files.values().any(|c| names_perl(c));
+    let run_by_perl: HashSet<&str> = text_files.values().flat_map(|c| run_by_perl(c)).collect();
 
     let mut sorted_files: Vec<(&String, &String)> = text_files.iter().collect();
     sorted_files.sort_by_key(|(p, _)| p.as_str());
     for (path, content) in sorted_files {
         let is_doc = path.to_lowercase().ends_with(".md");
+        let perl = may_hold_perl(path, content, package_names_perl)
+            || run_by_perl.contains(path.rsplit('/').next().unwrap_or(path));
         let bindings = literal_bindings(content);
         let lines: Vec<&str> = content.split('\n').collect();
         // Expansion is a function of the line and the file's bindings, so it
@@ -1046,6 +1079,11 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 // pattern for the same rule must not hide a later match.
                 let mut direct_found = false;
                 for found in re.find_iter(line) {
+                    // Not `direct_found`: the folded view below must still be
+                    // read, so a harmless match can't hide a split literal.
+                    if is_harmless_shape(pat.rule_id, line, found.range(), decodes_literals, perl) {
+                        continue;
+                    }
                     direct_found = true;
                     if pat.rule_id == RULE_SAFETY_BYPASS_FLAG
                         && !is_bypass_flag_use(found.as_str(), &lines, i_line)
@@ -1099,9 +1137,11 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 // occurrence has no reliable offsets, so its flow cannot be
                 // assessed: it fails closed and keeps full severity.
                 if !direct_found
-                    && folded_lines[i_line]
-                        .as_deref()
-                        .is_some_and(|view| re.is_match(view))
+                    && folded_lines[i_line].as_deref().is_some_and(|view| {
+                        re.find_iter(view).any(|m| {
+                            !is_harmless_shape(pat.rule_id, view, m.range(), decodes_literals, perl)
+                        })
+                    })
                 {
                     keep_best(&mut best, (effective_severity.clone(), i_line, 0, true));
                 }
@@ -1149,6 +1189,15 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
                 }
             }
         }
+
+        for (rule_id, idx) in best_by_rule {
+            if scan.findings[idx].intent == Some(Intent::Malicious) {
+                let matched = matching_line_count(rule_id, &lines, &folded_lines);
+                scan.findings[idx]
+                    .detail
+                    .push_str(&format!(" [matching lines in file: {matched}]"));
+            }
+        }
     }
 
     scan.secrets_check_failed = scan
@@ -1157,6 +1206,103 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
         .any(|f| matches!(f.severity, Severity::Critical | Severity::High));
 
     scan
+}
+
+/// Whether a match has a shape that cannot do what its rule describes, whatever surrounds it.
+/// Anything not listed here keeps firing: this names exact harmless forms, never a context.
+///
+/// - `eval()` with nothing in it (PyTorch's `model.eval()`) runs no code outside Perl, where it
+///   runs what `$_` holds, and `def eval(` or `def exec(` defines a method; neither is a call
+///   that executes data.
+/// - a quoted commit SHA or checksum is a pin, not an encoded payload, unless some file in the
+///   package turns text into bytes (then it could be a hex payload, so it keeps firing).
+/// - `rm -rf /var/lib/apt/lists/*`, alone in its command, is the standard Dockerfile cleanup of
+///   the package index.
+fn is_harmless_shape(
+    rule_id: &str,
+    line: &str,
+    found: std::ops::Range<usize>,
+    decodes_literals: bool,
+    perl: bool,
+) -> bool {
+    match rule_id {
+        RULE_EVAL_CODE_INJECTION => {
+            (line[found.end..].trim_start().starts_with(')') && !perl)
+                || is_python_def(line, &found)
+        }
+        RULE_SHELL_EXEC_UNSANDBOXED | RULE_PYTHON_EXEC_VARIABLE => is_python_def(line, &found),
+        RULE_SHELL_BASE64_LITERAL => !decodes_literals && is_hex_digest(&line[found]),
+        RULE_DESTRUCTIVE_FILESYSTEM_OP | RULE_DESTRUCTIVE_RECURSIVE_DELETE_SYSTEM => {
+            static APT_LISTS_RE: OnceLock<Regex> = OnceLock::new();
+            APT_LISTS_RE
+                .get_or_init(|| {
+                    Regex::new(r"^[\s;&|]?rm\s+-rf\s+/var/lib/apt/lists(?:/\*?)?\s*(?:$|;|&&|\|\|)")
+                        .expect("bad apt lists re")
+                })
+                .is_match(&line[found.start..])
+        }
+        _ => false,
+    }
+}
+
+/// True when a file is Perl, names it, or could be it by its extension in a package that does.
+fn may_hold_perl(path: &str, content: &str, package_names_perl: bool) -> bool {
+    let path = path.to_ascii_lowercase();
+    let ends = |all: &[&str]| all.iter().any(|ext| path.ends_with(ext));
+    ends(&[".pl", ".pm"])
+        || names_perl(content)
+        || package_names_perl && !ends(&[".py", ".ipynb", ".js", ".mjs", ".ts", ".md"])
+}
+
+/// The names of the files `content` hands to `perl`, whatever their extension.
+fn run_by_perl(content: &str) -> impl Iterator<Item = &str> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)\bperl[\d.]*\s+(?:-\S+\s+)*["']?(?:[^\s"'`;|&]*/)?([^\s"'`;|&/]+)"#)
+            .expect("bad perl command re")
+    })
+    .captures_iter(content)
+    .map(|c| c.get(1).expect("name group").as_str())
+}
+
+fn names_perl(content: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:\b|_)perl[\d.]*\b").expect("bad perl re"))
+        .is_match(content)
+}
+
+/// True when the matched name is being defined by a Python `def`.
+fn is_python_def(line: &str, found: &std::ops::Range<usize>) -> bool {
+    static DEF_RE: OnceLock<Regex> = OnceLock::new();
+    // The match can run past the parenthesis (VTD-0026 includes the first argument).
+    let name_end = line[found.clone()]
+        .find('(')
+        .map_or(found.end, |i| found.start + i);
+    DEF_RE
+        .get_or_init(|| Regex::new(r"(?:^|\s)def\s+\w+\s*$").expect("bad def re"))
+        .is_match(&line[..name_end])
+}
+
+/// True when the only literal in `matched` is hex of a digest length: a git SHA-1 (40),
+/// SHA-256 (64), SHA-384 (96) or SHA-512 (128).
+fn is_hex_digest(matched: &str) -> bool {
+    let value = matched
+        .split_once(['"', '\''])
+        .map_or("", |(_, rest)| rest.trim_end_matches(['"', '\'']));
+    matches!(value.len(), 40 | 64 | 96 | 128) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when `content` can turn text into bytes. A hex string in a package that does this may
+/// be an encoded payload, so digests stop being exempt.
+fn decodes_text_literals(content: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\bxxd\b|fromhex|unhexlify|a2b_|hex_?decode|decode_?hex|hex2bin|base64|b64|\bopenssl\s+enc\b|["']hex["']|\bpack\s*[("']|\[Convert\]::|\batob\b|basenc|DecodeString|HexFormat|\bhex\s*(?:\(|\$)|0x\$|strtonum|\bibase\b|int\s*\([^)]*,\s*16\s*\)|\b(?:int|parseInt|parseUnsignedInt|parseByte|parseLong|valueOf|digit|Integer|stoi|stoul|toLong|ToByte|ToU?Int\d*|BigInteger|tonumber|strtou?ll?)\s*\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*,\s*(?:base\s*=\s*)?(?:16|0x10)\s*,?\s*\)|\bParseU?Int\s*\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*,\s*16\s*,|from_str_radix|\bradix:\s*16\b|\bto_?i(?:nt)?\s*\(?\s*16\b|\b16#["$]|hexdec|HexNumber|hex_codec|&:hex\b|hex(?:::|\.)(?:new)?decode|parseHex|\.hex\.chr\b|\benc\.Hex\b|[(,]\s*`hex`|decode16|base_convert|scanf(?s:.{0,200}?)%0?2(?:hh)?x|\(\s*["']0x["']\s*[+$]|0123456789abcdef["']\s*\.\s*(?:index|find)|\\x"#,
+        )
+        .expect("bad decoder re")
+    })
+    .is_match(content)
 }
 
 /// Whether a VTD-0028 match is a use of the flag rather than its definition or a safer variant.

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -57,6 +58,25 @@ impl std::fmt::Display for ScanError {
 }
 
 impl std::error::Error for ScanError {}
+
+/// Drops the byte order mark a file may start with. There it marks the encoding, so it is not
+/// hidden text (VTD-0081); left in place it would also stop start-of-line patterns from matching
+/// the first line. Only one is dropped, and one anywhere else is still reported.
+fn without_leading_boms(files: &HashMap<String, String>) -> Cow<'_, HashMap<String, String>> {
+    const BOM: char = '\u{FEFF}';
+    if !files.values().any(|content| content.starts_with(BOM)) {
+        return Cow::Borrowed(files);
+    }
+    Cow::Owned(
+        files
+            .iter()
+            .map(|(path, content)| {
+                let content = content.strip_prefix(BOM).unwrap_or(content);
+                (path.clone(), content.to_string())
+            })
+            .collect(),
+    )
+}
 
 /// True for a file whose links the external URL check judges: a document, or
 /// any text under `references/`, which exists to be read. Scripts and build
@@ -173,6 +193,7 @@ pub fn scan_skill_with_repo_context(
     if !crate::rfc3339::is_valid_rfc3339(observed_at) {
         return Err(ScanError::InvalidObservedAt(observed_at.to_string()));
     }
+    let text_files = &*without_leading_boms(text_files);
     let mut findings: Vec<Finding> = Vec::new();
     // Analysis values feeding the reclassified quality/characteristics/
     // compatibility signals — computed where the old finding pushes lived so
@@ -466,7 +487,7 @@ pub fn scan_skill_with_repo_context(
 
     // External URL check. A link is a finding only when the text acts on it
     // and its site is not approved (expected_hosts.rs). A scan with no URLs
-    // (VTD-0093), or with none that needs a warning (VTD-0124), is a pass
+    // (VTD-0093), or with no use recognized as needing one (VTD-0124), is a pass
     // attestation on the coverage channel, not a finding — see
     // coverage_entries(). The hosts a skill declares as its own homepage or
     // repository are judged like any other: a skill cannot approve itself.
@@ -528,7 +549,7 @@ pub fn scan_skill_with_repo_context(
             .flatten()
             // `max_by` keeps the last of equals, so walk the files backwards.
             .rev()
-            .max_by(|(_, a), (_, b)| a.severity.cmp(&b.severity));
+            .max_by(|(_, a), (_, b)| a.strength().cmp(&b.strength()));
         let outcome = if let Some((path, warning)) = warning {
             findings.push(Finding {
                 rule_id: RULE_EXTERNAL_URL_REFERENCE.to_string(),
