@@ -284,11 +284,12 @@ pub(crate) struct UrlRef {
     whole: bool,
     /// True for a dotless service name (see [`service_name`]).
     service_name: bool,
-    /// True when the text names no public server (see [`unnamed`]).
+    /// True when the text names no public server (see [`unnamed`]), or has
+    /// nothing after the scheme (`https://`).
     unnamed: bool,
-    /// True for a scheme with nothing or only dots after it (`https://`,
-    /// `https://...`): the text talks about addresses and holds none.
-    empty: bool,
+    /// True for a scheme with only dots after it (`https://...`): the text
+    /// leaves the address out on purpose.
+    elided: bool,
 }
 
 /// `authority` without its port, where the port is a number, a template
@@ -386,9 +387,10 @@ fn plain_host(authority: &str) -> Option<String> {
 }
 
 /// The lowercase segments of `path` (text after the authority), or `None`
-/// when the path could resolve elsewhere: dot segments, backslashes and
-/// percent-encoding are rejected rather than normalized.
-fn safe_path(path: &str) -> Option<Vec<String>> {
+/// when the path could resolve elsewhere: dot segments, backslashes,
+/// percent-encoding and a path that goes on behind a quote are rejected rather
+/// than normalized.
+fn safe_path(before: Option<char>, path: &str) -> Option<Vec<String>> {
     let end = path
         .find(|c: char| {
             c.is_whitespace()
@@ -398,6 +400,9 @@ fn safe_path(path: &str) -> Option<Vec<String>> {
                 )
         })
         .unwrap_or(path.len());
+    if path_goes_on(before, &path[..end], &path[end..]) {
+        return None;
+    }
     let path = path[..end].trim_end_matches(['.', ',', ';', ':']);
     let dots = |segment: &str| segment == "." || segment.contains("..");
     if path.split('/').any(dots) || path.contains('\\') || path.contains('%') {
@@ -451,6 +456,179 @@ fn host_ends(rest: &str) -> bool {
     }
 }
 
+/// True for the scheme alone, with no address behind it.
+pub(crate) fn is_bare_scheme(url: &str) -> bool {
+    url.find("://").is_some_and(|at| at + 3 == url.len())
+}
+
+/// True when a quote or bracket only seems to end the host of `address`: the
+/// text goes on right behind it in `rest`, so where the host ends is not known.
+/// `before` is the character in front of the address.
+pub(crate) fn host_goes_on(before: Option<char>, address: &str, rest: &str) -> bool {
+    macro_rules! goes {
+        ($pattern:expr) => {{
+            static RE: OnceLock<Regex> = OnceLock::new();
+            RE.get_or_init(|| Regex::new($pattern).expect("bad address end re"))
+                .is_match(rest)
+        }};
+    }
+    let Some(end) = rest.chars().next() else {
+        return false;
+    };
+    let quoted = before.is_some_and(|c| QUOTES.contains(&c));
+    // An `@` before the word ends: the host is not read yet.
+    if !QUOTES.contains(&end) {
+        // Outside quotes these end a word in a command as well as in a sentence.
+        let ends_word = "()<>|".contains(end);
+        let paired = before.is_some_and(|c| "“‘«（「【".contains(c));
+        return (quoted || !ends_word && !paired) && goes!(r"^[^\s/?#]*@[^\s/?#]");
+    }
+    // "`https://...`'s", or a sentence that starts without a space.
+    if before == Some(end)
+        && goes!(r"^`(?:'?s(?:[\s.,;:!?)]|$)|\.\p{L}+(?:\s|$)|[。．]?[^\x00-\x7F])")
+    {
+        return false;
+    }
+    let closed = before == Some(end) && !rest[1..].starts_with(QUOTES);
+    if closed {
+        // The next value of a list, and the text of a tag, are no user name.
+        if goes!(r#"^.[,:=+]?[^\s/?#"'`=:,;(){}\[\]<>|&（）]*@[^\s/?#]"#) {
+            return true;
+        }
+    } else if goes!(r"^[^\s/?#]*@[^\s/?#]") {
+        return true;
+    }
+    // `'s` belongs to the sentence, and `".strip(` and `".length` to the code.
+    if goes!(r#"^(?:'s(?:[,;:)]|\.?(?:\s|$))|["'`]\.(?:\w+\(|length(?:[^\w.\-"'`$\\]|$)))"#) {
+        return false;
+    }
+    let bare = is_bare_scheme(address);
+    // A letter, or a dot with a name behind it before the word ends.
+    goes!(
+        r#"^["'`]+(?:[0-9]*[A-Za-z]|[\p{L}\p{M}\p{N}\p{Cf}._%$~"'`\\-]*[.\u{3002}\u{FF0E}\u{FF61}][\p{L}\p{N}])"#
+    )
+        || (bare
+            && goes!(
+                r#"^["'`]+/+[\p{L}\p{M}\p{N}\p{Cf}._%$~"'`\\-]*[.@\u{3002}\u{FF0E}\u{FF61}][\p{L}\p{N}]"#
+            ))
+        // Behind a bare scheme, the quotes hold the host itself.
+        || (bare && {
+            let behind = rest.trim_start_matches(QUOTES);
+            names_a_host(&behind[..authority_len(behind)])
+        })
+        // A variable may hold more of the name, but not behind `https://` or
+        // the colon of a port. What a command prints is anyone's guess.
+        || (!address.ends_with([':', '/'])
+            && goes!(r#"^["'`]+(?:[\w.%~-]*["'`]*\$|\{[^\s{}]*,[^\s{}]*\})"#))
+        || (!bare && goes!(r#"^["'`]+\$\("#))
+}
+
+/// True when a quoted authority is more than a variable to fill in.
+fn names_a_host(authority: &str) -> bool {
+    let has_text = |text: &str| text.contains(char::is_alphanumeric);
+    has_text(authority) && has_text(&template_re().replace_all(authority, ""))
+}
+
+/// True when the address at `start` in `text`, read up to `read`, stops before
+/// its host does.
+pub(crate) fn host_is_cut(text: &str, start: usize, read: usize) -> bool {
+    let (before, address) = (text[..start].chars().next_back(), &text[start..]);
+    let Some(host) = address.find("://").map(|at| at + "://".len()) else {
+        return false;
+    };
+    let end = host + authority_len(&address[host..]);
+    let left_out = address.get(read - start..end).unwrap_or("");
+    left_out.contains('@') || !host_is_whole(before, &address[..end], &address[end..])
+}
+
+/// True when `address` holds its whole host and `rest` is what follows it.
+fn host_is_whole(before: Option<char>, address: &str, rest: &str) -> bool {
+    host_ends(rest) && !host_goes_on(before, address, rest)
+}
+
+/// True when the path that ends `address` goes on behind the quote or bracket
+/// that seems to end it. `before` is the character in front of the address.
+pub(crate) fn path_goes_on(before: Option<char>, address: &str, rest: &str) -> bool {
+    static CLIMBS_RE: OnceLock<Regex> = OnceLock::new();
+    static JOINED_RE: OnceLock<Regex> = OnceLock::new();
+    // Dot segments are rejected here as in [`safe_path`].
+    let climbs = CLIMBS_RE.get_or_init(|| {
+        Regex::new(r#"(?i)^[^\s?#]*?[/\\](?:\.|%2e){2}(?:[/\\"'`\s]|$)"#).expect("bad climb re")
+    });
+    if climbs.is_match(rest) {
+        return true;
+    }
+    if !rest.starts_with(QUOTES) {
+        return false;
+    }
+    // `x/"$FILE"` names a file in `x`, as it does without the quotes.
+    let behind = rest.trim_start_matches(QUOTES);
+    if address.ends_with('/') && behind.starts_with('$') && !behind.starts_with("$(") {
+        return false;
+    }
+    // More of a path stands right behind the quote. `"/>` ends a tag, and
+    // "`https://...`-hosted" is one word of a sentence.
+    let joined = JOINED_RE.get_or_init(|| {
+        Regex::new(r#"^["'`]+(?:[/$][\p{L}\p{N}._~%${(-]|[0-9]|(?:[_~%-]|\.[./-])\S*/)"#)
+            .expect("bad joined path re")
+    });
+    host_goes_on(before, address, rest) || joined.is_match(rest)
+}
+
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
+/// How many bytes at the start of `rest`, the text after a scheme, can belong
+/// to an authority.
+fn authority_len(rest: &str) -> usize {
+    // Characters that can belong to an authority are consumed (including
+    // ones `plain_host` rejects, like `@`, `:`, non-ASCII, and the IDNA
+    // dot equivalents `。` `．` `｡` that browsers map to `.`), so they
+    // fail closed rather than truncating to a trusted-looking prefix.
+    let mut end = 0;
+    while let Some(c) = rest[end..].chars().next() {
+        if let Some(m) = placeholder_re().find(&rest[end..]) {
+            // A host template ends at its last placeholder: in
+            // `{site}{_API_BASE}` the authority is `{site}` and everything
+            // after is a path template. But a placeholder glued after a
+            // concrete host (`tenant…${sas}`) is *not* an authority
+            // boundary — consuming it keeps the host non-plain, which
+            // fails closed instead of vouching the prefix.
+            let after = &rest[end + m.end()..];
+            end += m.end();
+            if after.starts_with('{') || after.starts_with('$') {
+                // Another template expression follows: this placeholder
+                // was the last host label, so the authority ends here
+                // *including* it (`{site}{_API_BASE}` → `{site}`).
+                break;
+            }
+            continue;
+        }
+        if c.is_alphanumeric()
+            || matches!(
+                c,
+                '.' | '-'
+                    | '_'
+                    | ':'
+                    | '@'
+                    | '['
+                    | ']'
+                    | '%'
+                    | '$'
+                    | '{'
+                    | '}'
+                    | '\u{3002}'
+                    | '\u{FF0E}'
+                    | '\u{FF61}'
+            )
+        {
+            end += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
 /// Yields every `http(s)://` reference in `content`, or `None` for a
 /// reference whose authority is not a plain host.
 pub(crate) fn extract_refs(content: &str) -> impl Iterator<Item = UrlRef> + '_ {
@@ -463,52 +641,7 @@ fn extract_refs_at(content: &str) -> impl Iterator<Item = (usize, Option<UrlRef>
     let re = SCHEME_RE.get_or_init(|| Regex::new(r"(?i)https?://").expect("bad scheme re"));
     re.find_iter(content).map(|m| {
         let rest = &content[m.end()..];
-        // Characters that can belong to an authority are consumed (including
-        // ones `plain_host` rejects, like `@`, `:`, non-ASCII, and the IDNA
-        // dot equivalents `。` `．` `｡` that browsers map to `.`), so they
-        // fail closed rather than truncating to a trusted-looking prefix.
-        let mut end = 0;
-        while let Some(c) = rest[end..].chars().next() {
-            if let Some(m) = placeholder_re().find(&rest[end..]) {
-                // A host template ends at its last placeholder: in
-                // `{site}{_API_BASE}` the authority is `{site}` and everything
-                // after is a path template. But a placeholder glued after a
-                // concrete host (`tenant…${sas}`) is *not* an authority
-                // boundary — consuming it keeps the host non-plain, which
-                // fails closed instead of vouching the prefix.
-                let after = &rest[end + m.end()..];
-                end += m.end();
-                if after.starts_with('{') || after.starts_with('$') {
-                    // Another template expression follows: this placeholder
-                    // was the last host label, so the authority ends here
-                    // *including* it (`{site}{_API_BASE}` → `{site}`).
-                    break;
-                }
-                continue;
-            }
-            if c.is_alphanumeric()
-                || matches!(
-                    c,
-                    '.' | '-'
-                        | '_'
-                        | ':'
-                        | '@'
-                        | '['
-                        | ']'
-                        | '%'
-                        | '$'
-                        | '{'
-                        | '}'
-                        | '\u{3002}'
-                        | '\u{FF0E}'
-                        | '\u{FF61}'
-                )
-            {
-                end += c.len_utf8();
-            } else {
-                break;
-            }
-        }
+        let end = authority_len(rest);
         let authority = &rest[..end];
         // A placeholder host names no concrete server, so its scheme's
         // default port (`https://<account>.documents.azure.com:443`) adds no
@@ -526,8 +659,10 @@ fn extract_refs_at(content: &str) -> impl Iterator<Item = (usize, Option<UrlRef>
                 None => (opaque_host(authority), false),
             },
         };
-        let path = safe_path(&rest[end..]);
-        let whole = host_ends(&rest[end..]);
+        let before = content[..m.start()].chars().next_back();
+        let path = safe_path(before, &rest[end..]);
+        let whole = host_is_whole(before, &content[m.start()..m.end() + end], &rest[end..]);
+        let starts_path = rest[end..].starts_with(['/', '\\', '*']);
         let scheme = if m.as_str().eq_ignore_ascii_case("https://") {
             "https"
         } else {
@@ -542,9 +677,10 @@ fn extract_refs_at(content: &str) -> impl Iterator<Item = (usize, Option<UrlRef>
                 plain,
                 whole,
                 service_name: service_name(authority),
-                unnamed: unnamed(authority),
-                empty: authority.bytes().all(|b| b == b'.')
-                    && !rest[end..].starts_with(['/', '\\', '*']),
+                unnamed: unnamed(authority) || (authority.is_empty() && !starts_path),
+                elided: !authority.is_empty()
+                    && authority.bytes().all(|b| b == b'.')
+                    && !starts_path,
             }),
         )
     })
@@ -604,7 +740,10 @@ const LICENSE_BOILERPLATE_HOSTS: &[&str] = &[
 /// True when `r` names no outside destination: the machine itself, its local
 /// network names, or a name reserved for examples.
 fn is_local(r: &UrlRef) -> bool {
-    r.empty || r.service_name || reserved_host(&r.host) || (!r.plain && loopback_authority(&r.host))
+    r.elided
+        || r.service_name
+        || reserved_host(&r.host)
+        || (!r.plain && loopback_authority(&r.host))
 }
 
 /// The strongest reason to warn about a link, with where it stands.
@@ -636,8 +775,8 @@ pub(crate) enum Standing {
     Approved,
     /// An approved publisher's API, which returns other people's data.
     ApprovedService,
-    /// The text names no public server: the host is left to be filled in, or
-    /// is on a private network.
+    /// The text names no public server: the host is missing, left to be filled
+    /// in, or on a private network.
     Unnamed,
     NotApproved,
 }
@@ -842,6 +981,76 @@ mod tests {
         let warning = warning.expect("a finding");
         assert_eq!(warning.severity, Severity::Medium);
         assert_eq!(warning.destination, "https://api.expected.fixture");
+    }
+
+    #[test]
+    fn a_scheme_without_a_host_is_unknown() {
+        // Nothing says where it leads, so it is never vouched for.
+        for text in [
+            "https://",
+            "https:// next",
+            "`https://`",
+            "\"https://\", ",
+            "(https://)",
+            "https://\"$HOST\"/x",
+            "https://<your server>/x",
+        ] {
+            assert_eq!(standing(&link(text), false), Standing::Unnamed, "{text}");
+        }
+        // An address left out on purpose is no destination.
+        assert_eq!(standing(&link("https://..."), false), Standing::Local);
+    }
+
+    #[test]
+    fn a_quote_ends_a_host_only_where_the_text_stops() {
+        for text in [
+            "https://\"other.fixture\"/x",
+            "https://db\".other.fixture\"/x",
+            "https://expected.fixture'.other.fixture'/x",
+            "https://expected.fixture\"$REST\"/x",
+            "https://expected.fixture:\"$(rest)\"/x",
+            "https://\"${SUB}other.fixture\"/x",
+            "https://\"134744072\"/x",
+        ] {
+            assert_eq!(
+                standing(&link(text), false),
+                Standing::NotApproved,
+                "{text}"
+            );
+        }
+        for text in [
+            "\"https://expected.fixture\", \"b.c\"",
+            "'https://expected.fixture'.replace('a', 'b')",
+            "https://expected.fixture's guide",
+            "`https://expected.fixture`-hosted pages",
+            "`https://expected.fixture`'s pages",
+            "\"https://expected.fixture\"/guide",
+        ] {
+            assert!(approved(text), "{text}");
+        }
+        assert_eq!(
+            standing(&link("http://localhost:\"3000\"/x"), false),
+            Standing::Local
+        );
+    }
+
+    #[test]
+    fn a_quote_ends_a_path_only_where_the_text_stops() {
+        for text in [
+            "https://a.fixture/x\"/y\"",
+            "https://a.fixture/x\"y\"",
+            "https://a.fixture/x\"$Y\"",
+        ] {
+            assert!(link(text).path.is_none(), "{text}");
+        }
+        for text in [
+            "<a b=\"https://a.fixture/x\"/>",
+            "'https://a.fixture/x'.split('/')",
+            "`https://a.fixture/x`-hosted pages",
+            "[a](https://a.fixture/x)/[b](../y)",
+        ] {
+            assert!(link(text).path.is_some(), "{text}");
+        }
     }
 
     #[test]
