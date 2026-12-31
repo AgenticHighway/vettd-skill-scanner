@@ -10,16 +10,22 @@
 //! existed.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use vettd_skill_scanner::consts::CURRENT_SCANNER_VERSION;
 use vettd_skill_scanner::{
     now_utc_rfc3339, scan_skill_with_repo_context, CoverageEntry, Finding, RepoContext, Signal,
 };
+
+use crate::worker;
 
 // axum's Json extractor defaults to a 2 MiB request body cap, which real
 // skill directories blow past easily (e.g. pbakaus/impeccable bundles ~3 MiB
@@ -71,11 +77,14 @@ struct ErrorBody {
     error: String,
 }
 
-pub fn router() -> Router {
+/// `worker` is the program that runs one scan (this one, started again). Without
+/// it a scan runs in this process, which is only for tests.
+pub fn router(worker: Option<PathBuf>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/scan", post(scan))
         .layer(DefaultBodyLimit::max(MAX_SCAN_BODY_BYTES))
+        .with_state(Arc::new(worker))
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -83,41 +92,41 @@ async fn health() -> Json<serde_json::Value> {
 }
 
 async fn scan(
-    Json(req): Json<ScanRequest>,
-) -> Result<Json<ScanResponse>, (StatusCode, Json<ErrorBody>)> {
-    // scan_skill is CPU-bound; spawn_blocking keeps the runtime responsive and
-    // converts a panic into a JoinError, which becomes a clean 500 instead of
-    // a hung connection. The timestamp the shim supplies is always valid, so
-    // the inner ScanError arm is defensive only.
-    let observed_at = now_utc_rfc3339();
-    let result = tokio::task::spawn_blocking(move || {
-        let repo_context = RepoContext {
-            bundle_path: &req.bundle_path,
-            repo_paths: &req.repo_paths,
-            ..RepoContext::default()
-        };
-        scan_skill_with_repo_context(&req.text_files, &req.all_paths, &repo_context, &observed_at)
-    })
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ErrorBody {
-                ok: false,
-                error: format!("scan panicked: {e}"),
-            }),
-        )
-    })?
-    .map_err(|e| {
-        (
+    State(worker): State<Arc<Option<PathBuf>>>,
+    // Passed on unread, so that this process never holds a parsed package.
+    Json(req): Json<Box<RawValue>>,
+) -> Response {
+    let answer = match worker.as_ref() {
+        Some(exe) => worker::scan(exe, req).await,
+        None => scan_package(req.get().as_bytes().to_vec()),
+    };
+    match answer {
+        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorBody {
                 ok: false,
                 error: format!("scan failed: {e}"),
             }),
         )
-    })?;
-    Ok(Json(ScanResponse {
+            .into_response(),
+    }
+}
+
+/// Scans one package, given and answered as JSON.
+pub fn scan_package(input: Vec<u8>) -> Result<Vec<u8>, String> {
+    let req: ScanRequest = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+    drop(input);
+    let observed_at = now_utc_rfc3339();
+    let repo_context = RepoContext {
+        bundle_path: &req.bundle_path,
+        repo_paths: &req.repo_paths,
+        ..RepoContext::default()
+    };
+    let result =
+        scan_skill_with_repo_context(&req.text_files, &req.all_paths, &repo_context, &observed_at)
+            .map_err(|e| e.to_string())?;
+    let response = ScanResponse {
         findings: result.findings,
         signals: result.signals,
         coverage: result.coverage,
@@ -128,7 +137,8 @@ async fn scan(
         has_assets: result.has_assets,
         file_count: result.file_count,
         scanner_version: CURRENT_SCANNER_VERSION,
-    }))
+    };
+    serde_json::to_vec(&response).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -161,7 +171,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_reports_ok_and_scanner_version() {
-        let response = router()
+        let response = router(None)
             .oneshot(
                 Request::builder()
                     .uri("/health")
@@ -178,7 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_returns_findings_and_structural_flags() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"SKILL.md": "# My Skill"},
                 "allPaths": ["SKILL.md"],
@@ -202,7 +212,7 @@ mod tests {
     // skill no longer produces findings by itself.
     #[tokio::test]
     async fn first_party_findings_omit_source_on_the_wire() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {},
                 "allPaths": [],
@@ -225,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_emits_signals_for_every_asset() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"SKILL.md": "# My Skill"},
                 "allPaths": ["SKILL.md"],
@@ -242,7 +252,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_omits_coverage_key_when_empty() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"config.txt": "api_key = \"xK9mP2qRzT8wLvN3sY6cB1jH4dF7gA0eUiOhWkMnS5tX\""},
                 "allPaths": ["config.txt"],
@@ -260,7 +270,7 @@ mod tests {
     // VTD-0088 to score, and a VTD-0124 attestation that the check ran.
     #[tokio::test]
     async fn scan_attests_expected_host_urls_instead_of_flagging() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"SKILL.md": "---\nname: links\ndescription: Links.\n---\nSee https://learn.microsoft.com/azure/."},
                 "allPaths": ["SKILL.md"],
@@ -281,7 +291,7 @@ mod tests {
     // resolves once `bundlePath`/`repoPaths` supply the wider repository.
     #[tokio::test]
     async fn scan_resolves_internal_references_against_repo_context() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"SKILL.md": "---\nname: pdf-tool\n---\nLoad `../../references/shared.md` first."},
                 "allPaths": ["SKILL.md"],
@@ -305,7 +315,7 @@ mod tests {
     // behave exactly as before this wire addition existed — same reference, still unresolvable.
     #[tokio::test]
     async fn scan_without_repo_context_still_flags_the_same_dot_dot_reference() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"SKILL.md": "---\nname: pdf-tool\n---\nLoad `../../references/shared.md` first."},
                 "allPaths": ["SKILL.md"],
@@ -325,7 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn scan_rejects_invalid_json() {
-        let response = router()
+        let response = router(None)
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -343,7 +353,7 @@ mod tests {
     // missing SKILL.md) rather than erroring.
     #[tokio::test]
     async fn scan_handles_empty_input() {
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {},
                 "allPaths": [],
@@ -363,7 +373,7 @@ mod tests {
     #[tokio::test]
     async fn scan_accepts_payloads_larger_than_axum_default_body_limit() {
         let big_file = "x".repeat(3 * 1024 * 1024); // 3 MiB, exceeds axum's 2 MiB default
-        let response = router()
+        let response = router(None)
             .oneshot(scan_request(serde_json::json!({
                 "textFiles": {"scripts/big.mjs": big_file},
                 "allPaths": ["scripts/big.mjs"],
