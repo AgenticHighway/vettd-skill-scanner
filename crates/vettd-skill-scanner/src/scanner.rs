@@ -10,6 +10,7 @@ use crate::checks::chains::{detect_exfiltration_chains, detect_malicious_activit
 use crate::checks::description::check_description_behavior_mismatch;
 use crate::checks::encoding::{check_base64_payloads, scan_hidden_unicode};
 use crate::checks::lookalike::{scan_lookalike_characters, scan_remote_unpinned_execution};
+use crate::checks::script_flow::scan_script_flows;
 use crate::checks::sensitive::{scan_entropy, scan_env_files, scan_sensitive_patterns};
 use crate::checks::typosquat::check_typosquat;
 use crate::consts::{DEFAULT_SOURCE, EVAL_JSON_CANDIDATES};
@@ -664,6 +665,7 @@ pub fn scan_skill_with_repo_context(
 
     detect_exfiltration_chains(&mut findings, text_files);
     detect_malicious_activity_chains(&mut findings);
+    let keys_sent = scan_script_flows(text_files, &mut findings);
     let description_for_mismatch = if has_skill_md {
         parsed.description.clone()
     } else {
@@ -673,7 +675,7 @@ pub fn scan_skill_with_repo_context(
 
     // The secrets attestation is decided after chain escalation: a critical
     // chain must never coexist with a "Secrets scan passed" entry.
-    let secrets_check_passed = !secrets_check_failed && !base64_secrets_failed;
+    let secrets_check_passed = !secrets_check_failed && !base64_secrets_failed && !keys_sent;
 
     // Every critical/high finding must carry its evidence and its limits. This
     // runs after chain detection so escalated findings are annotated too, and

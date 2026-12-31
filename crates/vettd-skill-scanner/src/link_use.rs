@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::runs_piped;
 use regex::{Captures, Regex, RegexBuilder};
 
 use crate::expected_hosts::{host_is_cut, is_bare_scheme, path_goes_on};
@@ -234,12 +235,12 @@ fn pipes_into_interpreter(text: &str) -> bool {
 /// Fetched bytes go straight to an interpreter, or the link is itself a
 /// script or installer.
 fn runs_download(text: &str) -> bool {
-    pipes_into_interpreter(text) || re!(r#"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|https?://[^\s/]+/\S*\.(?:sh|ps1|bat|cmd|exe|msi|dmg|pkg|appimage|deb|rpm|jar)\b"#).is_match(text)
+    pipes_into_interpreter(text) || re!(concat!(runs_piped!(r#"[`"')]|"#), r#"|\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|https?://[^\s/]+/\S*\.(?:sh|ps1|bat|cmd|exe|msi|dmg|pkg|appimage|deb|rpm|jar)\b"#)).is_match(text)
 }
 
 /// Code is brought in or run: an install, a clone, or a fetch that executes.
 fn brings_code(text: &str) -> bool {
-    pipes_into_interpreter(text) || re!(r#"\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|invoke-expression|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval|python3?)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|\bnpx\s+(?:-y\s+|--yes\s+)?https?:|\bpip3?\s+install\b.*(?:git\+)?https?:|\bnpm\s+(?:i|install)\b.*https?:|\bgit\s+clone\b|\b(?:claude|codex|gemini) mcp add\b|\bskills? add\b|\buvx?\b.*--from\s+\S*https?:|\buv\s+(?:add|pip\s+install)\b.*https?:"#).is_match(text)
+    pipes_into_interpreter(text) || re!(concat!(runs_piped!(r#"[`"')]|"#), r#"|\|\s*(?:sudo\s+)?(?:sh|bash|zsh|iex)\b|invoke-expression|\biex\b|(?:bash|sh|source)\s+<\(|(?:bash|sh|eval|python3?)\s+(?:-c\s+)?["']?\$\(\s*(?:curl|wget)|\bnpx\s+(?:-y\s+|--yes\s+)?https?:|\bpip3?\s+install\b.*(?:git\+)?https?:|\bnpm\s+(?:i|install)\b.*https?:|\bgit\s+clone\b|\b(?:claude|codex|gemini) mcp add\b|\bskills? add\b|\buvx?\b.*--from\s+\S*https?:|\buv\s+(?:add|pip\s+install)\b.*https?:"#)).is_match(text)
 }
 
 /// More ways to clone or install from an address. Unlike [`brings_code`], these never

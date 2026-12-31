@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::runs_piped;
 use regex::Regex;
 
 use crate::consts::DEFAULT_SOURCE;
@@ -414,7 +415,13 @@ pub(crate) fn scan_remote_unpinned_execution(
         // `/main/`, so they fire too. The flag-alternative requires an
         // actual execution operator (`|`, `&&`) before the shell: a bare
         // `-o install.sh` downloads and never executes, so it must not fire.
-        Regex::new(r#"(?i)(?:curl|wget|fetch)\s+[^\n|;&]*https?://[^\s"']*(?:/raw/|/(?:main|master|HEAD)/)[^\s"']*\s*(?:\|\s*(?:sudo\s+)?(?:sh|bash|python3?)|-[^\n]*(?:\|\s*|&&\s*)(?:sudo\s+)?(?:sh|bash|python3?)\b)"#)
+        Regex::new(concat!(
+            r#"(?i)(?:curl|wget|fetch)\s+[^\n|;&]*https?://[^\s"']*(?:/raw/|/(?:main|master|HEAD)/)[^\s"']*\s*(?:"#,
+            r"\|\s*(?:sudo\s+)?(?:sh|bash|python3?)|-[^\n]*(?:\|\s*|&&\s*)(?:sudo\s+)?(?:sh|bash|python3?)\b|",
+            r"(?:-[^\n|;&]*)?",
+            runs_piped!(r#"[`"')]|"#),
+            ")"
+        ))
             .expect("bad remote script re")
     });
     let clone_re = CLONE_RE
