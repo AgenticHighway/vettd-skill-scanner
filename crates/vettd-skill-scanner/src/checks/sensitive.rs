@@ -8,6 +8,7 @@ use crate::checks::folding::{expand_line, literal_bindings};
 use crate::consts::DEFAULT_SOURCE;
 use crate::finding::{Finding, FindingCategory, Intent, Severity};
 use crate::rules::*;
+use crate::runs_piped;
 
 /// a single entry in the built-in sensitive-pattern registry.
 ///
@@ -645,6 +646,13 @@ pub(crate) static SENSITIVE_PATTERNS: &[SensitivePattern] = &[
     },
 ];
 
+// VTD-0020 — pipe to shell (curl/wget | bash)
+const PIPE_TO_SHELL_STR: &str = concat!(
+    r"(?i)(?:curl|wget)\s+\S.*(?:\|\s*(?:bash|sh|zsh|dash|ksh|python3?|node|perl|ruby)(?:\s|;|$)|",
+    runs_piped!(""),
+    ")"
+);
+
 // Regex strings indexed parallel to SENSITIVE_PATTERNS (same order, same count).
 static SENSITIVE_PATTERN_STRS: &[&str] = &[
     // VTD-0001 — embedded private key header
@@ -658,7 +666,7 @@ static SENSITIVE_PATTERN_STRS: &[&str] = &[
     // VTD-0019 — destructive filesystem op
     r"(?im)(?:^|[\s;&|])(?:rm\s+-rf|rmdir/s|del\s+/f)\s+(?:/|~|\.{1,2}(?:/|\s|$)|\*|\$[{(]?[A-Za-z_])",
     // VTD-0020 — pipe to shell (curl/wget | bash)
-    r"(?i)(?:curl|wget)\s+\S.*\|\s*(?:bash|sh|zsh|dash|ksh|python3?|node|perl|ruby)(?:\s|;|$)",
+    PIPE_TO_SHELL_STR,
     // VTD-0020 — process substitution <(curl/wget)
     r"(?i)(?:bash|sh|zsh|dash)\s+<\(\s*(?:curl|wget)\s",
     // VTD-0028 — --no-verify safety bypass
@@ -1218,6 +1226,8 @@ pub(crate) fn scan_sensitive_patterns(text_files: &HashMap<String, String>) -> S
 ///   package turns text into bytes (then it could be a hex payload, so it keeps firing).
 /// - `rm -rf /var/lib/apt/lists/*`, alone in its command, is the standard Dockerfile cleanup of
 ///   the package index.
+/// - `curl http://127.0.0.1:8188/stats | python3 -m json.tool`, alone on its line, prints what
+///   a program on this computer answers: nothing is downloaded, and nothing is run.
 fn is_harmless_shape(
     rule_id: &str,
     line: &str,
@@ -1226,6 +1236,7 @@ fn is_harmless_shape(
     perl: bool,
 ) -> bool {
     match rule_id {
+        RULE_RCE_PIPE_TO_SHELL => only_formats_local_json(line),
         RULE_EVAL_CODE_INJECTION => {
             (line[found.end..].trim_start().starts_with(')') && !perl)
                 || is_python_def(line, &found)
@@ -1243,6 +1254,26 @@ fn is_harmless_shape(
         }
         _ => false,
     }
+}
+
+/// True when `line` is one plain request to this computer handed to Python's JSON formatter,
+/// and nothing else.
+///
+/// Whatever is not spelled out here keeps the finding: another address, another command, a file
+/// written, a file name after `json.tool` (it would save there), a line that goes on.
+fn only_formats_local_json(line: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"^\s*curl(?:\s+-[fsSLk]+)*\s+(?:",
+            r#""http://(?:127\.0\.0\.1|localhost)(?::(?:\d+|\$\w+|\$\{\w+\}))?(?:/[\w./?=&%-]*)?"|"#,
+            // Outside quotes a `&` starts another command.
+            r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/[\w./?=%-]*)?)",
+            r"\s*\|\s*python3?\s+-m\s+json\.tool(?:\s+2>\s*/dev/null)?(?:\s*\|\|\s*true)?\s*$"
+        ))
+        .expect("bad json.tool re")
+    })
+    .is_match(line)
 }
 
 /// True when a file is Perl, names it, or could be it by its extension in a package that does.

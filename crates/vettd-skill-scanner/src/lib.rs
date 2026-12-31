@@ -32,6 +32,33 @@ pub mod consts;
 /// it in `vettd --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A regex fragment: a pipe into a shell or interpreter that runs what it is fed, with
+/// something in between, as in `| sudo -u root bash`, `| env -i sh`, `| NAME=value sh`,
+/// `| /bin/sh` or `|& sh`. `$ends` is one more way for the command to end, or nothing.
+/// A command that only names a shell, as in `| sudo -E tee bash`, doesn't match.
+macro_rules! runs_piped {
+    ($ends:literal) => {
+        concat!(
+            r"\|\s*(?:&\s*|/[\w./-]*bin/|(?:",
+            r"(?:sudo|doas|env|command|exec|nohup|nice|ionice|time|timeout|setsid|stdbuf|busybox)",
+            r"(?:\s+(?:(?-i:-[A-Za-z]*[ugaoCDRT]|--(?:user|group|chdir|unset))\s+[^\s|;&-][^\s|;&]*",
+            r"|-[^\s|;&]*|\d+(?:\.\d+)?[smhd]?|",
+            r#"[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'|;&])*))*"#,
+            r#"|[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'|;&])*)\s+)+"#,
+            // Options.
+            r"(?:(?:bash|sh|zsh|dash|ksh)(?:\s+-(?:[abd-z]*o\s+\w+|[abd-z]*|-[\w-]*))*",
+            r"(?:\s+-[abd-z]*s\s|\s+/dev/stdin|",
+            $ends,
+            r"\s*\\?(?:$|[;&|<>#\n]|\d>))|",
+            r"(?:python3?|node|perl|ruby)(?:\s+-(?:[abdf-loq-z]+|-[\w=-]*))*",
+            r"(?:\s+-\s|\s+/dev/stdin|(?:\s+-)?(?:",
+            $ends,
+            r"\s*\\?(?:$|[;&|<>#\n]|\d>))))"
+        )
+    };
+}
+pub(crate) use runs_piped;
+
 mod approved_sites;
 mod checks;
 mod coverage;

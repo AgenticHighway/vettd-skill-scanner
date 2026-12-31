@@ -20,6 +20,14 @@ site without needing it here.
 | Uses the link in wording the scanner can't place | Low | No warning | No warning |
 | Only mentions it | No warning | No warning | No warning |
 
+The third row also sets the level of a script that saves a download and runs it
+later (VTD-0126, "Downloaded file is run"), with these differences. The level for
+an approved site needs a plain `curl` or `wget` command with one `https` address
+written out in it, any variable inside quotes, and nothing that the scanner can
+see sending the download or the installer elsewhere, such as a proxy or a mirror
+address. Any address the scanner can't work out is medium.
+A public IP address in place of a name is critical.
+
 "Host left to be filled in" covers `https://<your-server>/`, addresses and
 `.internal` or `.local` names on a private network, and sample addresses in a
 cloud provider's zone. It also covers a link with nothing after `https://`. Text

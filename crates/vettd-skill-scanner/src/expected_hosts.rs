@@ -830,6 +830,21 @@ fn standing(r: &UrlRef, license: bool) -> Standing {
     }
 }
 
+/// True when one approved publisher controls the file at `address`, and so the
+/// code in it. An API, an open area and an address inside another one are
+/// judged as everywhere else.
+pub(crate) fn is_approved_download(address: &str) -> bool {
+    extract_refs(address).next().is_some()
+        && extract_refs(address).all(|r| standing(&r, false) == Standing::Approved)
+}
+
+/// The server that `address` leads to, or `None` when that can't be read.
+pub(crate) fn server_name(address: &str) -> Option<String> {
+    let link = extract_refs(address).next()?;
+    let known = link.whole && link.host != "unparsed-authority" && !link.host.contains('*');
+    known.then_some(link.host)
+}
+
 /// Whether using a link this way deserves a warning, and how strong.
 fn judge(usage: LinkUse, standing: Standing) -> Option<(Severity, &'static str)> {
     use LinkUse::*;

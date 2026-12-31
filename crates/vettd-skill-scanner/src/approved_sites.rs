@@ -382,10 +382,26 @@ fn is_owners_ref(at: &[&str]) -> bool {
     let Some(first) = at.first() else {
         return false;
     };
-    let name = first.split('.').next().unwrap_or(first);
+    let name = first.split(['.', '~', '^']).next().unwrap_or(first);
     // GitHub also takes the start of a hash.
     let hash = name.len() >= 4 && name.bytes().all(|b| b.is_ascii_hexdigit());
-    !hash && !matches!(at, ["pull", ..] | ["refs", "pull", ..])
+    !hash
+        && !at.iter().any(|part| ends_in_hash(part))
+        && !matches!(at, ["pull", ..] | ["refs", "pull", ..])
+}
+
+/// True for a version name that ends in a hash, as `git describe` writes it.
+fn ends_in_hash(part: &str) -> bool {
+    part.match_indices("-g").any(|(at, mark)| {
+        let number = part[..at].rsplit('-').next().unwrap_or("");
+        let hash = part[at + mark.len()..].split(|c: char| !c.is_ascii_alphanumeric());
+        let hash = hash.into_iter().next().unwrap_or("");
+        number.len() < at
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash.len() >= 4
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
 }
 
 #[cfg(test)]
@@ -545,6 +561,9 @@ mod tests {
             "https://raw.githubusercontent.com/expected-org/repo/refs/pull/1/head/x.md",
             "https://github.com/expected-org/repo/blob/0123abc/x.md",
             "https://github.com/expected-org/repo/blob/0123a/x.md",
+            "https://raw.githubusercontent.com/expected-org/repo/0123abc~0/x.md",
+            "https://raw.githubusercontent.com/expected-org/repo/v1-0-g0123abc/x.md",
+            "https://github.com/expected-org/repo/archive/v1.2-0-g0123abc.tar.gz",
             "https://github.com/expected-org/repo/archive/0123456789abcdef0123456789abcdef01234567.zip",
             "https://raw.githubusercontent.com/expected-org/repo/0123456789abcdef0123456789abcdef01234567/x.md",
             // Browsers resolve these to another path.
