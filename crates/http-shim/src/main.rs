@@ -10,10 +10,14 @@
 //! e.g. `0.0.0.0` when the shim runs in its own container and is reached over
 //! a Docker Compose network instead of localhost (see vettd-scanner-suite#12).
 //!
+//! Each scan runs in a process of its own (`worker.rs`), so a package that needs
+//! too much memory or time fails alone.
+//!
 //! This crate lives outside the scanner library to preserve that crate's
 //! zero-I/O guarantee.
 
 mod routes;
+mod worker;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -23,8 +27,24 @@ const BIND_ENV: &str = "VETTD_SHIM_BIND";
 const DEFAULT_PORT: u16 = 8788;
 const PORT_ENV: &str = "VETTD_SHIM_PORT";
 
+fn main() -> ExitCode {
+    // Before the async runtime, whose threads would count toward the worker's limit.
+    if std::env::args().nth(1).as_deref() == Some(worker::WORKER_ARG) {
+        return worker::run();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("http-shim: cannot find its own program: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let port = match std::env::var(PORT_ENV) {
         Ok(raw) => match raw.parse::<u16>() {
             Ok(port) => port,
@@ -57,7 +77,7 @@ async fn main() -> ExitCode {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    if let Err(e) = axum::serve(listener, routes::router())
+    if let Err(e) = axum::serve(listener, routes::router(Some(exe)))
         .with_graceful_shutdown(shutdown)
         .await
     {

@@ -13,9 +13,12 @@ path = "src/main.rs"
 [dependencies]
 vettd-skill-scanner = { path = "../vettd-skill-scanner" }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 axum = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
